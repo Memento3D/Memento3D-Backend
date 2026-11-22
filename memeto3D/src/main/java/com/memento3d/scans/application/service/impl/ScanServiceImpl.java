@@ -22,7 +22,9 @@ import com.memento3d.scans.domain.model.ScanStatus;
 import com.memento3d.identity.domain.model.User;
 import com.memento3d.assets.domain.exception.FileSizeExceededException;
 import com.memento3d.assets.domain.exception.InvalidFileFormatException;
+import com.memento3d.shared.exception.BusinessException;
 import com.memento3d.shared.exception.ResourceNotFoundException;
+import org.springframework.http.HttpStatus;
 import com.memento3d.scans.domain.exception.ScanConflictException;
 import com.memento3d.assets.domain.exception.StorageQuotaExceededException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -1049,37 +1051,12 @@ public class ScanServiceImpl implements ScanService {
             throw new ScanConflictException("Scan is currently processing reconstruction");
         }
 
-        List<com.memento3d.quality.domain.model.QualityCheckRun> existingRuns =
-                qualityCheckRunRepository.findByScanIdOrderByRunNumberDesc(scanId);
-        int nextRunNumber = existingRuns.isEmpty() ? 1 : existingRuns.get(0).getRunNumber() + 1;
-
-        int totalImages = scan.getFileCount() != null ? scan.getFileCount() : 0;
-        int passedImages = totalImages;
-
-        com.memento3d.quality.domain.model.QualityCheckRun run = com.memento3d.quality.domain.model.QualityCheckRun.builder()
-                .scan(scan)
-                .runNumber(nextRunNumber)
-                .algoVersion("v2.0-engine")
-                .status("completed")
-                .totalImages(totalImages)
-                .passedImages(passedImages)
-                .failedImages(0)
-                .overallScore(java.math.BigDecimal.valueOf(90.0))
-                .scoreCategory("green")
-                .processingTimeMs(850)
-                .startedAt(Instant.now().minusSeconds(1))
-                .completedAt(Instant.now())
-                .build();
-
-        com.memento3d.quality.domain.model.QualityCheckRun saved = qualityCheckRunRepository.save(run);
-
-        // Advance scan to ready if eligible
-        if (scan.getStatus() == ScanStatus.uploaded || scan.getStatus() == ScanStatus.draft) {
-            scan.setStatus(ScanStatus.ready);
-            scanRepository.save(scan);
-        }
-
-        return com.memento3d.quality.api.response.QualityCheckRunSummaryResponse.fromEntity(saved);
+        // No real quality-check engine is wired to this endpoint yet. The previous implementation fabricated a
+        // "green / 90.0" run for every scan, silently bypassing the QC gate, so it is intentionally disabled.
+        throw new BusinessException(
+                HttpStatus.NOT_IMPLEMENTED,
+                "QUALITY_ENGINE_NOT_AVAILABLE",
+                "Quality check engine is not available yet. A quality run cannot be triggered manually.");
     }
 
     private String normalizeViewHint(String requestedViewHint) {
