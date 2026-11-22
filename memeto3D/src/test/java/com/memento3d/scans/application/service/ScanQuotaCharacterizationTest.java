@@ -156,7 +156,6 @@ class ScanQuotaCharacterizationTest {
     // -------------------------------------------------------------- deleteScanVideo
 
     @Test
-    @Disabled("Known bug (smell #4): NPE on null storageUsedBytes. Enabled by the fix commit.")
     @DisplayName("deleteScanVideo: tolerates a user whose storageUsedBytes is null")
     void deleteVideoToleratesNullStorageUsed() {
         owner.setStorageUsedBytes(null);

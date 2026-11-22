@@ -89,4 +89,9 @@ public class User {
     @UpdateTimestamp
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
+
+    /** Storage currently used, treating an unset value as zero. */
+    public long storageUsedOrZero() {
+        return storageUsedBytes != null ? storageUsedBytes : 0L;
+    }
 }
