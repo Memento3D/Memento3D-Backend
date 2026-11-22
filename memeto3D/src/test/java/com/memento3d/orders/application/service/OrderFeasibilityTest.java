@@ -38,6 +38,8 @@ class OrderFeasibilityTest {
     @Mock
     private OutboxPublisherService outboxPublisher;
 
+    @org.mockito.Mock private com.memento3d.shared.application.service.AuditLogService auditLogService;
+
     @InjectMocks
     private OrderServiceImpl orderService;
 
