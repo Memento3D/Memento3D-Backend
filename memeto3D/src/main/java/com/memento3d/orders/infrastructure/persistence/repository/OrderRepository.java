@@ -5,7 +5,9 @@ import com.memento3d.orders.domain.model.OrderStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -22,6 +24,11 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     Optional<Order> findByIdAndUserId(UUID id, UUID userId);
 
     Optional<Order> findByOrderCode(String orderCode);
+
+    /** Loads the order with a row lock (SELECT ... FOR UPDATE) so concurrent payment attempts are serialized. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Order o WHERE o.id = :id")
+    Optional<Order> findByIdForUpdate(@Param("id") UUID id);
 
     /** Next value of the order-code sequence (see V31 migration); guarantees a unique order-code suffix. */
     @Query(value = "SELECT nextval('public.order_code_seq')", nativeQuery = true)

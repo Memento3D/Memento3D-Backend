@@ -87,10 +87,15 @@ public class OrderServiceImpl implements OrderService {
                 .orElseThrow(() -> new OrderNotFoundException("Order not found with ID: " + orderId));
     }
 
+    /**
+     * Loads the order WITH A ROW LOCK that is held until the caller's transaction ends. Payment creation relies on
+     * this to serialize concurrent attempts for the same order, so it must run inside the caller's transaction.
+     */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional
     public Order validateOrderForPayment(UUID orderId, UUID userId) {
-        Order order = getOrderById(orderId);
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found with ID: " + orderId));
         if (!order.getUserId().equals(userId)) {
             log.warn("Access denied: User {} does not own order {}", userId, orderId);
             throw new OrderAccessDeniedException("User is not authorized to access this order");

@@ -18,6 +18,7 @@ public interface PaymentTransactionRepository extends JpaRepository<PaymentTrans
     List<PaymentTransaction> findByOrderIdOrderByCreatedAtDesc(UUID orderId);
     List<PaymentTransaction> findByUserIdOrderByCreatedAtDesc(UUID userId);
     Optional<PaymentTransaction> findFirstByOrderIdAndStatus(UUID orderId, PaymentStatus status);
+    List<PaymentTransaction> findByOrderIdAndStatus(UUID orderId, PaymentStatus status);
 
     long countByStatus(PaymentStatus status);
     long countByUserId(UUID userId);

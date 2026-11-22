@@ -40,6 +40,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -79,10 +80,16 @@ public class PaymentServiceImpl implements PaymentService {
             throw new PaymentAlreadyPaidException("Order has already been successfully paid");
         }
 
-        // Idempotency / Double-click check: return existing pending transaction if recently created
-        Optional<PaymentTransaction> existingPending = transactionRepository.findFirstByOrderIdAndStatus(
+        // Idempotency / Double-click check: return the existing pending transaction for the same method. The order row
+        // is locked (validateOrderForPayment), so concurrent requests are serialized and the second one sees the first.
+        List<PaymentTransaction> openTransactions = transactionRepository.findByOrderIdAndStatus(
                 order.getId(), PaymentStatus.PENDING);
-        if (existingPending.isPresent() && existingPending.get().getPaymentMethod() == request.getPaymentMethod()) {
+        Optional<PaymentTransaction> existingPending = openTransactions.stream()
+                .filter(tx -> tx.getPaymentMethod() == request.getPaymentMethod())
+                .findFirst();
+        // Any other open attempt (another method, or a duplicate) must not stay payable next to the one we return/create.
+        cancelSupersededPendingTransactions(openTransactions, existingPending.orElse(null));
+        if (existingPending.isPresent()) {
             PaymentTransaction existingTx = existingPending.get();
             log.info("Returning existing pending payment transaction ID={} to prevent duplicate", existingTx.getId());
             return PaymentResponse.builder()
@@ -236,6 +243,23 @@ public class PaymentServiceImpl implements PaymentService {
                 .createdAt(transaction.getCreatedAt())
                 .updatedAt(transaction.getUpdatedAt())
                 .build();
+    }
+
+    /**
+     * Cancels every open (PENDING) transaction except {@code keep}. A customer who switches payment method must not
+     * be able to pay twice. A gateway callback that still arrives for a cancelled attempt is handled by the IPN
+     * flow: if the order was already paid by another transaction it is queued for refund.
+     */
+    private void cancelSupersededPendingTransactions(List<PaymentTransaction> openTransactions, PaymentTransaction keep) {
+        for (PaymentTransaction tx : openTransactions) {
+            if (keep != null && tx.getId().equals(keep.getId())) {
+                continue;
+            }
+            tx.markCancelled("Superseded by a new payment attempt");
+            transactionRepository.save(tx);
+            publishPaymentStatusEvent(tx);
+            log.info("Cancelled superseded pending payment transaction ID={} for order ID={}", tx.getId(), tx.getOrderId());
+        }
     }
 
     @Override
