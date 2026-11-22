@@ -217,179 +217,185 @@ public class OrderServiceImpl implements OrderService {
 
         boolean hasCartItems = cart != null && cart.getItems() != null && !cart.getItems().isEmpty();
 
-        Order order;
         String orderCode = generateOrderCode();
 
-        if(request.getModelOutputId()!=null) {
-            order=createCustomOrder(request,userId,orderCode);
+        Order order;
+        if (request.getModelOutputId() != null) {
+            order = createCustomOrder(request, userId, orderCode);
         } else if (hasCartItems) {
-            // E-commerce Cart Checkout flow
-            List<OrderItem> orderItems = new ArrayList<>();
-            BigDecimal subtotal = BigDecimal.ZERO;
-
-            for (CartItem cartItem : cart.getItems()) {
-                Product product = cartItem.getProduct();
-                if (product == null) {
-                    product = productRepository.findById(cartItem.getProduct().getId())
-                            .orElseThrow(() -> new ProductNotFoundException("Product not found: " + cartItem.getProduct().getId()));
-                }
-
-                if (!product.isPurchasable()) {
-                    throw new ProductInactiveException("Product '" + product.getName() + "' is no longer active or in stock");
-                }
-
-                BigDecimal itemUnitPrice = product.getPrice();
-                int qty = cartItem.getQuantity();
-                BigDecimal itemSubtotal = itemUnitPrice.multiply(BigDecimal.valueOf(qty));
-                subtotal = subtotal.add(itemSubtotal);
-
-                Map<String, Object> custMap = null;
-                if (cartItem.getCustomizationData() != null && !cartItem.getCustomizationData().isBlank()) {
-                    try {
-                        custMap = objectMapper.readValue(cartItem.getCustomizationData(), new TypeReference<Map<String, Object>>() {});
-                    } catch (Exception ignored) {}
-                }
-
-                String materialSnap = custMap != null && custMap.get("material") != null ? custMap.get("material").toString() : "Chưa xác định";
-                String sizeSnap = custMap != null && custMap.get("size") != null ? custMap.get("size").toString() : "Chưa xác định";
-                String baseSnap = custMap != null && custMap.get("base") != null ? custMap.get("base").toString() : "Tiêu chuẩn";
-                String finishSnap = custMap != null && custMap.get("finish") != null ? custMap.get("finish").toString() : "Phủ bóng UV bảo vệ";
-                String skuSnap = product.getSlug() != null ? "SKU-" + product.getSlug().toUpperCase() : "SKU-" + product.getId().toString().substring(0, 8);
-                String catSnap = product.getCategory() != null ? product.getCategory().getName() : "Kỷ vật 3D";
-                String techSnap = materialSnap.toLowerCase().contains("resin") ? "SLA (Stereolithography)" : "FDM (Fused Deposition Modeling)";
-
-                OrderItem orderItem = OrderItem.builder()
-                        .product(product)
-                        .productNameSnapshot(product.getName())
-                        .unitPrice(itemUnitPrice)
-                        .quantity(qty)
-                        .subtotal(itemSubtotal)
-                        .customizationSnapshot(cartItem.getCustomizationData())
-                        .skuSnapshot(skuSnap)
-                        .categoryNameSnapshot(catSnap)
-                        .materialSnapshot(materialSnap)
-                        .dimensionsSnapshot(sizeSnap)
-                        .finishSnapshot(finishSnap)
-                        .baseSnapshot(baseSnap)
-                        .technologySnapshot(techSnap)
-                        .build();
-
-                orderItems.add(orderItem);
-            }
-
-            BigDecimal discountAmount = BigDecimal.ZERO;
-            BigDecimal shippingFee = BigDecimal.ZERO;
-            BigDecimal totalAmount = subtotal.subtract(discountAmount).add(shippingFee);
-
-            order = Order.builder()
-                    .orderCode(orderCode)
-                    .userId(userId)
-                    .subtotal(subtotal)
-                    .discountAmount(discountAmount)
-                    .shippingFee(shippingFee)
-                    .totalPrice(totalAmount)
-                    .currency(request.getCurrency() != null ? request.getCurrency() : DEFAULT_CURRENCY)
-                    .status(OrderStatus.PENDING)
-                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL)
-                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : PAYMENT_TYPE_FULL)
-                    .idempotencyKey(request.getIdempotencyKey())
-                    .paymentMethod(request.getPaymentMethod())
-                    .paymentStatus(PaymentStatus.PENDING)
-                    .recipientName(request.getRecipientName())
-                    .shippingAddress(request.getShippingAddress())
-                    .phone(request.getPhone())
-                    .note(request.getNote())
-                    .items(new ArrayList<>())
-                    .build();
-
-            for (OrderItem oi : orderItems) {
-                order.addItem(oi);
-            }
-
-            order = orderRepository.save(order);
-
-            // Clear customer cart
-            cart.clearItems();
-            cartRepository.save(cart);
-            log.info("Cart cleared for user ID={}", userId);
-
+            order = createCartOrder(request, userId, orderCode, cart);
         } else if (request.getScanId() != null) {
-            // Bespoke Scan 3D Order: Price must be server-authoritative
-            BigDecimal finalBespokePrice = serverVerifiedPrice;
-            if (finalBespokePrice == null) {
-                if (request.getTotalPrice() == null || request.getTotalPrice().compareTo(MIN_BESPOKE_PRICE_VND) < 0) {
-                    throw new com.memento3d.shared.exception.BusinessException(
-                            org.springframework.http.HttpStatus.BAD_REQUEST,
-                            "PRICE_TAMPERING_DETECTED",
-                            "Giá trị đơn hàng chế tác 3D không hợp lệ hoặc bị can thiệp. Vui lòng nhận báo giá chính xác từ hệ thống.");
-                }
-                finalBespokePrice = request.getTotalPrice();
-            }
-
-            order = Order.builder()
-                    .orderCode(orderCode)
-                    .userId(userId)
-                    .scanId(request.getScanId())
-                    .subtotal(finalBespokePrice)
-                    .discountAmount(BigDecimal.ZERO)
-                    .shippingFee(BigDecimal.ZERO)
-                    .totalPrice(finalBespokePrice)
-                    .currency(request.getCurrency() != null ? request.getCurrency() : DEFAULT_CURRENCY)
-                    .status(OrderStatus.PENDING)
-                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL)
-                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : PAYMENT_TYPE_FULL)
-                    .idempotencyKey(request.getIdempotencyKey())
-                    .paymentMethod(request.getPaymentMethod())
-                    .paymentStatus(PaymentStatus.PENDING)
-                    .recipientName(request.getRecipientName())
-                    .shippingAddress(request.getShippingAddress())
-                    .phone(request.getPhone())
-                    .note(request.getNote())
-                    .items(new ArrayList<>())
-                    .build();
-
-            OrderItem scanItem = OrderItem.builder()
-                    .order(order)
-                    .productNameSnapshot("Kỷ vật 3D chân dung (Scan AI)")
-                    .unitPrice(finalBespokePrice)
-                    .quantity(1)
-                    .subtotal(finalBespokePrice)
-                    .skuSnapshot("BESPOKE-SCAN-3D")
-                    .categoryNameSnapshot("Tượng Chân Dung 3D")
-                    .materialSnapshot("High-Detail Resin SLA")
-                    .technologySnapshot("SLA (Stereolithography)")
-                    .dimensionsSnapshot("Tỷ lệ 1:10 (15-18cm)")
-                    .finishSnapshot("Xử lý bề mặt thủ công & Phủ UV bảo vệ")
-                    .baseSnapshot("Đế gỗ óc chó tự nhiên chạm tên")
-                    .customizationSnapshot("{\"material\": \"High-Detail Resin SLA\", \"technology\": \"SLA\", \"size\": \"15-18cm\", \"base\": \"Đế gỗ óc chó tự nhiên\"}")
-                    .build();
-            order.addItem(scanItem);
-
-            order = orderRepository.save(order);
+            order = createScanOrder(request, userId, orderCode, serverVerifiedPrice);
         } else {
             throw new CartEmptyException("Shopping cart is empty. Please add items to your cart before checking out.");
         }
 
         // If customer pre-selected CASH, create the pending CASH payment record immediately
         if (order.getPaymentMethod() == PaymentMethod.CASH) {
-            String merchantTxId = "TX-CASH-" + System.currentTimeMillis() + "-" + (1000 + random.nextInt(9000));
-            PaymentTransaction cashTx = PaymentTransaction.builder()
-                    .orderId(order.getId())
-                    .userId(userId)
-                    .paymentMethod(PaymentMethod.CASH)
-                    .provider("CASH")
-                    .amount(order.getTotalPrice())
-                    .currency(order.getCurrency())
-                    .status(PaymentStatus.PENDING)
-                    .merchantTransactionId(merchantTxId)
-                    .requestId(UUID.randomUUID().toString())
-                    .build();
-            paymentTransactionRepository.save(cashTx);
-            log.info("Created PENDING Cash transaction ID={} for order ID={}", cashTx.getId(), order.getId());
+            createPendingCashTransaction(order, userId);
         }
 
         log.info("Order created successfully: ID={}, code={}, total={}", order.getId(), order.getOrderCode(), order.getTotalPrice());
         return OrderResponse.fromEntity(order);
+    }
+
+    /** E-commerce cart checkout: prices come from the catalog, the cart is cleared once the order is saved. */
+    private Order createCartOrder(CreateOrderRequest request, UUID userId, String orderCode, Cart cart) {
+        List<OrderItem> orderItems = new ArrayList<>();
+        BigDecimal subtotal = BigDecimal.ZERO;
+
+        for (CartItem cartItem : cart.getItems()) {
+            Product product = cartItem.getProduct();
+            if (product == null) {
+                product = productRepository.findById(cartItem.getProduct().getId())
+                        .orElseThrow(() -> new ProductNotFoundException("Product not found: " + cartItem.getProduct().getId()));
+            }
+
+            if (!product.isPurchasable()) {
+                throw new ProductInactiveException("Product '" + product.getName() + "' is no longer active or in stock");
+            }
+
+            BigDecimal itemUnitPrice = product.getPrice();
+            int qty = cartItem.getQuantity();
+            BigDecimal itemSubtotal = itemUnitPrice.multiply(BigDecimal.valueOf(qty));
+            subtotal = subtotal.add(itemSubtotal);
+
+            Map<String, Object> custMap = null;
+            if (cartItem.getCustomizationData() != null && !cartItem.getCustomizationData().isBlank()) {
+                try {
+                    custMap = objectMapper.readValue(cartItem.getCustomizationData(), new TypeReference<Map<String, Object>>() {});
+                } catch (Exception ignored) {}
+            }
+
+            String materialSnap = custMap != null && custMap.get("material") != null ? custMap.get("material").toString() : "Chưa xác định";
+            String sizeSnap = custMap != null && custMap.get("size") != null ? custMap.get("size").toString() : "Chưa xác định";
+            String baseSnap = custMap != null && custMap.get("base") != null ? custMap.get("base").toString() : "Tiêu chuẩn";
+            String finishSnap = custMap != null && custMap.get("finish") != null ? custMap.get("finish").toString() : "Phủ bóng UV bảo vệ";
+            String skuSnap = product.getSlug() != null ? "SKU-" + product.getSlug().toUpperCase() : "SKU-" + product.getId().toString().substring(0, 8);
+            String catSnap = product.getCategory() != null ? product.getCategory().getName() : "Kỷ vật 3D";
+            String techSnap = materialSnap.toLowerCase().contains("resin") ? "SLA (Stereolithography)" : "FDM (Fused Deposition Modeling)";
+
+            OrderItem orderItem = OrderItem.builder()
+                    .product(product)
+                    .productNameSnapshot(product.getName())
+                    .unitPrice(itemUnitPrice)
+                    .quantity(qty)
+                    .subtotal(itemSubtotal)
+                    .customizationSnapshot(cartItem.getCustomizationData())
+                    .skuSnapshot(skuSnap)
+                    .categoryNameSnapshot(catSnap)
+                    .materialSnapshot(materialSnap)
+                    .dimensionsSnapshot(sizeSnap)
+                    .finishSnapshot(finishSnap)
+                    .baseSnapshot(baseSnap)
+                    .technologySnapshot(techSnap)
+                    .build();
+
+            orderItems.add(orderItem);
+        }
+
+        BigDecimal discountAmount = BigDecimal.ZERO;
+        BigDecimal shippingFee = BigDecimal.ZERO;
+        BigDecimal totalAmount = subtotal.subtract(discountAmount).add(shippingFee);
+
+        Order order = baseOrderBuilder(request, userId, orderCode, subtotal, totalAmount)
+                .discountAmount(discountAmount)
+                .shippingFee(shippingFee)
+                .build();
+
+        for (OrderItem oi : orderItems) {
+            order.addItem(oi);
+        }
+
+        order = orderRepository.save(order);
+
+        // Clear customer cart
+        cart.clearItems();
+        cartRepository.save(cart);
+        log.info("Cart cleared for user ID={}", userId);
+
+        return order;
+    }
+
+    /** Bespoke scan 3D order: the price must be server-authoritative (a verified quote), see the minimum below. */
+    private Order createScanOrder(CreateOrderRequest request, UUID userId, String orderCode, BigDecimal serverVerifiedPrice) {
+        BigDecimal finalBespokePrice = serverVerifiedPrice;
+        if (finalBespokePrice == null) {
+            if (request.getTotalPrice() == null || request.getTotalPrice().compareTo(MIN_BESPOKE_PRICE_VND) < 0) {
+                throw new com.memento3d.shared.exception.BusinessException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST,
+                        "PRICE_TAMPERING_DETECTED",
+                        "Giá trị đơn hàng chế tác 3D không hợp lệ hoặc bị can thiệp. Vui lòng nhận báo giá chính xác từ hệ thống.");
+            }
+            finalBespokePrice = request.getTotalPrice();
+        }
+
+        Order order = baseOrderBuilder(request, userId, orderCode, finalBespokePrice, finalBespokePrice)
+                .scanId(request.getScanId())
+                .discountAmount(BigDecimal.ZERO)
+                .shippingFee(BigDecimal.ZERO)
+                .build();
+
+        OrderItem scanItem = OrderItem.builder()
+                .order(order)
+                .productNameSnapshot("Kỷ vật 3D chân dung (Scan AI)")
+                .unitPrice(finalBespokePrice)
+                .quantity(1)
+                .subtotal(finalBespokePrice)
+                .skuSnapshot("BESPOKE-SCAN-3D")
+                .categoryNameSnapshot("Tượng Chân Dung 3D")
+                .materialSnapshot("High-Detail Resin SLA")
+                .technologySnapshot("SLA (Stereolithography)")
+                .dimensionsSnapshot("Tỷ lệ 1:10 (15-18cm)")
+                .finishSnapshot("Xử lý bề mặt thủ công & Phủ UV bảo vệ")
+                .baseSnapshot("Đế gỗ óc chó tự nhiên chạm tên")
+                .customizationSnapshot("{\"material\": \"High-Detail Resin SLA\", \"technology\": \"SLA\", \"size\": \"15-18cm\", \"base\": \"Đế gỗ óc chó tự nhiên\"}")
+                .build();
+        order.addItem(scanItem);
+
+        return orderRepository.save(order);
+    }
+
+    /**
+     * Fields shared by the cart and bespoke-scan orders: request-derived defaults, PENDING status/payment and an empty
+     * item list. Callers add what differs (discount, shipping fee, scan id).
+     */
+    private Order.OrderBuilder baseOrderBuilder(CreateOrderRequest request, UUID userId, String orderCode,
+                                                BigDecimal subtotal, BigDecimal totalPrice) {
+        return Order.builder()
+                .orderCode(orderCode)
+                .userId(userId)
+                .subtotal(subtotal)
+                .totalPrice(totalPrice)
+                .currency(request.getCurrency() != null ? request.getCurrency() : DEFAULT_CURRENCY)
+                .status(OrderStatus.PENDING)
+                .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL)
+                .paymentType(request.getPaymentType() != null ? request.getPaymentType() : PAYMENT_TYPE_FULL)
+                .idempotencyKey(request.getIdempotencyKey())
+                .paymentMethod(request.getPaymentMethod())
+                .paymentStatus(PaymentStatus.PENDING)
+                .recipientName(request.getRecipientName())
+                .shippingAddress(request.getShippingAddress())
+                .phone(request.getPhone())
+                .note(request.getNote())
+                .items(new ArrayList<>());
+    }
+
+    private void createPendingCashTransaction(Order order, UUID userId) {
+        String merchantTxId = "TX-CASH-" + System.currentTimeMillis() + "-" + (1000 + random.nextInt(9000));
+        PaymentTransaction cashTx = PaymentTransaction.builder()
+                .orderId(order.getId())
+                .userId(userId)
+                .paymentMethod(PaymentMethod.CASH)
+                .provider("CASH")
+                .amount(order.getTotalPrice())
+                .currency(order.getCurrency())
+                .status(PaymentStatus.PENDING)
+                .merchantTransactionId(merchantTxId)
+                .requestId(UUID.randomUUID().toString())
+                .build();
+        paymentTransactionRepository.save(cashTx);
+        log.info("Created PENDING Cash transaction ID={} for order ID={}", cashTx.getId(), order.getId());
     }
 
     private Order createCustomOrder(CreateOrderRequest request,UUID userId,String code) {
