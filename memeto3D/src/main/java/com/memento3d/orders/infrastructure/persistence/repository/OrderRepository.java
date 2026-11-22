@@ -23,6 +23,10 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     Optional<Order> findByOrderCode(String orderCode);
 
+    /** Next value of the order-code sequence (see V31 migration); guarantees a unique order-code suffix. */
+    @Query(value = "SELECT nextval('public.order_code_seq')", nativeQuery = true)
+    long nextOrderCodeSequence();
+
     Optional<Order> findByIdempotencyKey(String idempotencyKey);
     Optional<Order> findByUserIdAndIdempotencyKey(UUID userId,String idempotencyKey);
 
