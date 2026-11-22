@@ -392,7 +392,9 @@ public class PaymentServiceImpl implements PaymentService {
 
         if (!validMac) {
             log.error("Invalid ZaloPay callback MAC");
-            return ZaloPayCallbackResponse.fail("Invalid MAC signature");
+            // Same as the MoMo IPN: a callback that fails signature verification is answered with HTTP 400
+            // (PaymentSecurityException is mapped by GlobalExceptionHandler) instead of a 200 "fail" body.
+            throw new PaymentSecurityException("Invalid ZaloPay callback MAC");
         }
 
         ZaloPayCallbackData data;

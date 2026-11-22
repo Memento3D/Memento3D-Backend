@@ -394,11 +394,10 @@ class PaymentServiceImplTest {
         when(zaloPayProperties.getKey2()).thenReturn("key2");
         when(zaloPaySignatureService.verifyCallbackMac(any(), any(), any())).thenReturn(false);
 
-        ZaloPayCallbackResponse response = paymentService.processZaloPayCallback(callbackRequest);
+        assertThrows(PaymentSecurityException.class, () -> paymentService.processZaloPayCallback(callbackRequest));
 
-        assertNotNull(response);
-        assertEquals(2, response.getReturnCode());
         verify(transactionRepository, never()).findByMerchantTransactionId(any());
+        verify(orderService, never()).updateOrderStatusPaid(any());
     }
 
     @Test
