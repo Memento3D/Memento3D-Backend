@@ -485,8 +485,7 @@ public class ScanServiceImpl implements ScanService {
         }
 
         // 7. Quota check — must have room before accepting the bytes
-        User user = userRepository.findById(currentUserId)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
+        User user = requireScanOwner(scan);
         long storageUsed  = user.storageUsedOrZero();
         long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
         if (storageUsed + file.getSize() > storageQuota) {
@@ -794,8 +793,7 @@ public class ScanServiceImpl implements ScanService {
         scanRepository.saveAndFlush(scan);
 
         // 9. Update user quota (release storage)
-        User user = userRepository.findById(currentUserId)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
+        User user = requireScanOwner(scan);
         user.setStorageUsedBytes(Math.max(0L, user.storageUsedOrZero() - imageSizeBytes));
         userRepository.saveAndFlush(user);
 
@@ -914,6 +912,18 @@ public class ScanServiceImpl implements ScanService {
                 currentUserId,
                 currentUserRole
         );
+    }
+
+    /**
+     * Storage quota is always accounted against the scan's owner, never the caller
+     * (an admin/operator acting on someone else's scan must not touch their own quota).
+     */
+    private User requireScanOwner(Scan scan) {
+        User owner = scan.getUser();
+        if (owner == null) {
+            throw new ResourceNotFoundException("Owner not found for scan ID: " + scan.getId());
+        }
+        return owner;
     }
 
     /** Validates MIME type and file extension against allowed image formats. */
