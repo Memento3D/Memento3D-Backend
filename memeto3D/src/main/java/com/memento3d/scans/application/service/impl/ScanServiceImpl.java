@@ -65,13 +65,6 @@ public class ScanServiceImpl implements ScanService {
     /** Maximum allowed image size per FR-030 (20 MB). */
     private static final long MAX_IMAGE_BYTES = 20L * 1024 * 1024;
 
-    /** Accepted MIME types — mirrors FR-028 (jpg/jpeg/png). */
-    private static final Set<String> ALLOWED_MIME_TYPES = Set.of(
-            "image/jpeg", "image/jpg", "image/png");
-
-    /** Accepted file extensions (lowercased). */
-    private static final Set<String> ALLOWED_EXTENSIONS = Set.of("jpg", "jpeg", "png");
-
     // ---- repositories & services ----
     private final ScanRepository scanRepository;
     private final UserRepository userRepository;
@@ -476,11 +469,7 @@ public class ScanServiceImpl implements ScanService {
         }
 
         // 5. File format and magic bytes security validation
-        if (fileSecurityValidator != null) {
-            fileSecurityValidator.validateImageFile(file);
-        } else {
-            validateFileFormat(file);
-        }
+        fileSecurityValidator.validateImageFile(file);
 
         // 6. File size validation (≤ 20 MB)
         if (file.getSize() > MAX_IMAGE_BYTES) {
@@ -512,9 +501,7 @@ public class ScanServiceImpl implements ScanService {
 
         // 10. Determine sanitized format from original filename
         String rawFilename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown";
-        String originalFilename = fileSecurityValidator != null 
-                ? fileSecurityValidator.sanitizeFilename(rawFilename) 
-                : rawFilename;
+        String originalFilename = fileSecurityValidator.sanitizeFilename(rawFilename);
         String ext = extractExtension(originalFilename);
 
 //        // 11. Simulate storage persistence.
@@ -928,21 +915,6 @@ public class ScanServiceImpl implements ScanService {
             throw new ResourceNotFoundException("Owner not found for scan ID: " + scan.getId());
         }
         return owner;
-    }
-
-    /** Validates MIME type and file extension against allowed image formats. */
-    private void validateFileFormat(MultipartFile file) {
-        String mime = file.getContentType();
-        if (mime == null || !ALLOWED_MIME_TYPES.contains(mime.toLowerCase())) {
-            throw new InvalidFileFormatException(
-                    "Unsupported file type '" + mime + "'. Allowed: image/jpeg, image/png");
-        }
-        String ext = extractExtension(
-                file.getOriginalFilename() != null ? file.getOriginalFilename() : "");
-        if (!ALLOWED_EXTENSIONS.contains(ext)) {
-            throw new InvalidFileFormatException(
-                    "Unsupported file extension '." + ext + "'. Allowed: jpg, jpeg, png");
-        }
     }
 
     /** Extracts lowercased file extension from filename, returns empty string if none. */
