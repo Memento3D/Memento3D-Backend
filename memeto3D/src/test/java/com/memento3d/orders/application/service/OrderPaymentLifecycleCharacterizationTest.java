@@ -205,6 +205,58 @@ class OrderPaymentLifecycleCharacterizationTest {
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
     }
 
+    // ----------------------------------------------------------- open payment attempts
+
+    private com.memento3d.payment.domain.model.PaymentTransaction pendingTx(Order order) {
+        return com.memento3d.payment.domain.model.PaymentTransaction.builder().id(UUID.randomUUID()).orderId(order.getId())
+                .userId(userId).amount(order.getTotalPrice()).status(PaymentStatus.PENDING)
+                .merchantTransactionId("TX-" + UUID.randomUUID()).requestId("req").build();
+    }
+
+    @Test
+    @DisplayName("a workshop re-quote that changes the total cancels the open payment attempt made for the old price")
+    void priceChangeCancelsOpenPaymentAttempts() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING); // total 100,000
+        found(order);
+        var open = pendingTx(order);
+        when(paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING)).thenReturn(java.util.List.of(open));
+
+        orderService.reviewFeasibility(order.getId(), com.memento3d.orders.api.request.OrderFeasibilityReviewRequest.builder()
+                .decision("FEASIBLE").finalPrice(new BigDecimal("120000")).build(), UUID.randomUUID(), Role.ROLE_MANAGER);
+
+        assertEquals(0, new BigDecimal("120000").compareTo(order.getTotalPrice()));
+        assertEquals(PaymentStatus.CANCELLED, open.getStatus());
+        verify(paymentTransactionRepository).save(open);
+    }
+
+    @Test
+    @DisplayName("a review that keeps the same total leaves the open payment attempt alone")
+    void samePriceKeepsOpenPaymentAttempts() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING); // total 100,000
+        found(order);
+        var open = pendingTx(order);
+        lenient().when(paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING)).thenReturn(java.util.List.of(open));
+
+        orderService.reviewFeasibility(order.getId(), com.memento3d.orders.api.request.OrderFeasibilityReviewRequest.builder()
+                .decision("FEASIBLE").finalPrice(new BigDecimal("100000")).build(), UUID.randomUUID(), Role.ROLE_MANAGER);
+
+        assertEquals(PaymentStatus.PENDING, open.getStatus());
+        verify(paymentTransactionRepository, never()).save(any(com.memento3d.payment.domain.model.PaymentTransaction.class));
+    }
+
+    @Test
+    @DisplayName("cancelling an order cancels its open payment attempts")
+    void cancellationCancelsOpenPaymentAttempts() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+        var open = pendingTx(order);
+        when(paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING)).thenReturn(java.util.List.of(open));
+
+        orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
+
+        assertEquals(PaymentStatus.CANCELLED, open.getStatus());
+    }
+
     // -------------------------------------------------------------------- staff transitions
 
     @Test

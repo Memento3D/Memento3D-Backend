@@ -37,6 +37,7 @@ class OrderStatusChangedEventTest {
     @Mock private OutboxPublisherService outboxPublisher;
     @Mock private ApplicationEventPublisher applicationEventPublisher;
     @Mock private PrintDesignService printDesignService;
+    @Mock private com.memento3d.payment.infrastructure.persistence.repository.PaymentTransactionRepository paymentTransactionRepository;
 
     @InjectMocks private OrderServiceImpl orderService;
 

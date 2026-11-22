@@ -84,8 +84,11 @@ public class PaymentServiceImpl implements PaymentService {
         // is locked (validateOrderForPayment), so concurrent requests are serialized and the second one sees the first.
         List<PaymentTransaction> openTransactions = transactionRepository.findByOrderIdAndStatus(
                 order.getId(), PaymentStatus.PENDING);
+        // A transaction is only reusable if it still asks for the order's CURRENT total; otherwise the customer
+        // would pay a stale amount (for example after a workshop re-quote), so it is cancelled and replaced.
         Optional<PaymentTransaction> existingPending = openTransactions.stream()
                 .filter(tx -> tx.getPaymentMethod() == request.getPaymentMethod())
+                .filter(tx -> tx.getAmount() != null && tx.getAmount().compareTo(order.getTotalPrice()) == 0)
                 .findFirst();
         // Any other open attempt (another method, or a duplicate) must not stay payable next to the one we return/create.
         cancelSupersededPendingTransactions(openTransactions, existingPending.orElse(null));
