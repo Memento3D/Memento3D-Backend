@@ -222,14 +222,6 @@ public class OrderServiceImpl implements OrderService {
             }
         }
 
-        // Quote validation: if quoteId is provided, verify and lock it with server-side pricing engine
-        BigDecimal serverVerifiedPrice = null;
-        if (request.getQuoteId() != null) {
-            com.memento3d.pricing.domain.model.PriceQuote lockedQuote =
-                    pricingEngineService.validateAndLockQuote(request.getQuoteId(), request.getTotalPrice(), userId);
-            serverVerifiedPrice = lockedQuote.getTotalAmount();
-        }
-
         // 1. Check if user has an active cart with eager loaded items & products
         Optional<Cart> cartOpt = cartRepository.findWithItemsByCustomerId(userId);
         Cart cart = cartOpt.orElse(null);
@@ -244,7 +236,7 @@ public class OrderServiceImpl implements OrderService {
         } else if (hasCartItems) {
             order = createCartOrder(request, userId, orderCode, cart);
         } else if (request.getScanId() != null) {
-            order = createScanOrder(request, userId, orderCode, serverVerifiedPrice);
+            order = createScanOrder(request, userId, orderCode);
         } else {
             throw new CartEmptyException("Shopping cart is empty. Please add items to your cart before checking out.");
         }
@@ -336,17 +328,21 @@ public class OrderServiceImpl implements OrderService {
         return order;
     }
 
-    /** Bespoke scan 3D order: the price must be server-authoritative (a verified quote), see the minimum below. */
-    private Order createScanOrder(CreateOrderRequest request, UUID userId, String orderCode, BigDecimal serverVerifiedPrice) {
-        // The price is never taken from the client: it must come from a server-verified quote (validateAndLockQuote
-        // already checked ownership, expiry, single use and that the submitted amount matches the quote).
-        if (serverVerifiedPrice == null) {
+    /**
+     * Bespoke scan 3D order: the price is never taken from the client, it must come from a server-verified quote.
+     * This is the only order flow that consumes a quote, so it is the only place that validates and locks one;
+     * validateAndLockQuote checks ownership, expiry, single use and that the submitted amount matches the quote.
+     */
+    private Order createScanOrder(CreateOrderRequest request, UUID userId, String orderCode) {
+        if (request.getQuoteId() == null) {
             throw new com.memento3d.shared.exception.BusinessException(
                     org.springframework.http.HttpStatus.BAD_REQUEST,
                     "QUOTE_REQUIRED",
                     "Đơn hàng chế tác 3D cần một báo giá hợp lệ từ hệ thống (quoteId). Vui lòng nhận báo giá trước khi đặt hàng.");
         }
-        BigDecimal finalBespokePrice = serverVerifiedPrice;
+        BigDecimal finalBespokePrice = pricingEngineService
+                .validateAndLockQuote(request.getQuoteId(), request.getTotalPrice(), userId)
+                .getTotalAmount();
 
         Order order = baseOrderBuilder(request, userId, orderCode, finalBespokePrice, finalBespokePrice)
                 .scanId(request.getScanId())
