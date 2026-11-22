@@ -34,4 +34,12 @@ public interface PrintJobService {
     PrintJobConsumptionResponse getConsumption(UUID printJobId);
 
     PrintJobResponse startPrint(UUID printJobId);
+
+    /**
+     * Cancels every print job of the order that has not started yet (no material issued, not printing), releasing
+     * any active stock reservation. Jobs that already started are left untouched for manual handling.
+     *
+     * @return the number of jobs cancelled
+     */
+    int cancelUnstartedJobsForOrder(UUID orderId, UUID actorId);
 }
