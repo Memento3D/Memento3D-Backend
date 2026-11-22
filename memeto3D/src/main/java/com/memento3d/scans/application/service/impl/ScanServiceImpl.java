@@ -65,6 +65,12 @@ public class ScanServiceImpl implements ScanService {
     /** Maximum allowed image size per FR-030 (20 MB). */
     private static final long MAX_IMAGE_BYTES = 20L * 1024 * 1024;
 
+    /** Maximum allowed video size (2 GB); larger files must use chunked upload. */
+    private static final long MAX_VIDEO_BYTES = 2L * 1024 * 1024 * 1024;
+
+    /** Storage quota (10 GB) assumed for a user whose quota is unset; matches the users.storage_quota_bytes default. */
+    private static final long DEFAULT_STORAGE_QUOTA_BYTES = 10L * 1024 * 1024 * 1024;
+
     // ---- repositories & services ----
     private final ScanRepository scanRepository;
     private final UserRepository userRepository;
@@ -104,7 +110,7 @@ public class ScanServiceImpl implements ScanService {
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + userId));
 
         long storageUsed = user.storageUsedOrZero();
-        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
+        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : DEFAULT_STORAGE_QUOTA_BYTES;
 
         // Check storage quota: users.storage_used_bytes < users.storage_quota_bytes
         if (storageUsed >= storageQuota) {
@@ -480,7 +486,7 @@ public class ScanServiceImpl implements ScanService {
         // 7. Quota check — must have room before accepting the bytes
         User user = requireScanOwner(scan);
         long storageUsed  = user.storageUsedOrZero();
-        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
+        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : DEFAULT_STORAGE_QUOTA_BYTES;
         if (storageUsed + file.getSize() > storageQuota) {
             log.warn("Quota exceeded for user {}: used={}, quota={}, incoming={}",
                     currentUserId, storageUsed, storageQuota, file.getSize());
@@ -680,7 +686,7 @@ public class ScanServiceImpl implements ScanService {
         }
 
         // File size validation (<= 2GB)
-        long MAX_VIDEO_BYTES = 2L * 1024 * 1024 * 1024;
+
         if (file.getSize() > MAX_VIDEO_BYTES) {
             throw new FileSizeExceededException("File exceeds the 2GB limit. Please use chunked upload.");
         }
