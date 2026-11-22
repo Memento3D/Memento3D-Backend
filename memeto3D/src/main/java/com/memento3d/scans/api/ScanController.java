@@ -347,6 +347,7 @@ public class ScanController {
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ErrorResponse.class)))
     })
+    @ApiResponse(responseCode = "501", description = "Video storage is not available yet")
     public ResponseEntity<com.memento3d.assets.api.response.ScanVideoUploadResponse> addVideoToScan(
             @PathVariable("id") UUID id,
             @RequestParam("file") MultipartFile file,

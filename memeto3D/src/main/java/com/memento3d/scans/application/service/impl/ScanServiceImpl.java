@@ -646,8 +646,7 @@ public class ScanServiceImpl implements ScanService {
         }
 
         // File format validation (mp4, mov, avi)
-        String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown";
-        String ext = extractExtension(originalFilename).toLowerCase();
+        String ext = extractExtension(file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown");
         if (!Set.of("mp4", "mov", "avi").contains(ext)) {
             throw new InvalidFileFormatException("File format not supported. Must be mp4, mov, or avi.");
         }
@@ -658,54 +657,13 @@ public class ScanServiceImpl implements ScanService {
             throw new FileSizeExceededException("File exceeds the 2GB limit. Please use chunked upload.");
         }
 
-        // Quota check
-//        User user = userRepository.findById(currentUserId)
-//                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
-        User user = scan.getUser();
-        long storageUsed  = user.storageUsedOrZero();
-        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
-        if (storageUsed + file.getSize() > storageQuota) {
-            throw new StorageQuotaExceededException("Xoá scan cũ để tiếp tục");
-        }
-
-        // Simulate storage persistence
-        UUID videoId = UUID.randomUUID();
-        String storagePath = "/" + currentUserId + "/" + scanId + "/" + videoId + "." + ext;
-
-        // Persist ScanVideo record
-        com.memento3d.scans.domain.model.ScanVideo video = com.memento3d.scans.domain.model.ScanVideo.builder()
-                .id(videoId)
-                .scan(scan)
-                .originalFilename(originalFilename)
-                .storagePath(storagePath)
-                .fileSizeBytes(file.getSize())
-                .mimeType(file.getContentType())
-                .format(ext)
-                .build();
-        
-        scanVideoRepository.saveAndFlush(video);
-
-        // Update scan counters and status
-        scan.setFileCount(scan.getFileCount() + 1);
-        scan.setTotalSizeBytes(scan.getTotalSizeBytes() + file.getSize());
-        scan.setStatus(ScanStatus.uploaded);
-        scan.setUpdatedAt(Instant.now());
-        scanRepository.saveAndFlush(scan);
-
-        // Update user quota
-        user.setStorageUsedBytes(storageUsed + file.getSize());
-        userRepository.saveAndFlush(user);
-
-        return com.memento3d.assets.api.response.ScanVideoUploadResponse.builder()
-                .id(video.getId())
-                .scanId(scan.getId())
-                .originalFilename(video.getOriginalFilename())
-                .storagePath(video.getStoragePath())
-                .fileSizeBytes(video.getFileSizeBytes())
-                .mimeType(video.getMimeType())
-                .format(video.getFormat())
-                .createdAt(video.getCreatedAt())
-                .build();
+        // There is no video storage backend yet (MediaStoragePort only handles images/GLB/avatars). The previous
+        // implementation discarded the file, stored a made-up path and still charged the user's quota, so the
+        // upload is rejected until real storage exists. Nothing is persisted and no quota is consumed.
+        throw new BusinessException(
+                HttpStatus.NOT_IMPLEMENTED,
+                "VIDEO_STORAGE_NOT_AVAILABLE",
+                "Video upload is not available yet.");
     }
 
     @Override
