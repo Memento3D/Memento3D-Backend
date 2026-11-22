@@ -315,10 +315,41 @@ class OrderPaymentLifecycleCharacterizationTest {
 
     // -------------------------------------------------------------------- staff transitions
 
+    @ParameterizedTest
+    @EnumSource(value = PaymentStatus.class, names = {"PENDING", "FAILED", "CANCELLED", "EXPIRED"})
+    @DisplayName("staff cannot move an unpaid order to CONFIRMED (status update)")
+    void staffCannotConfirmUnpaidOrder(PaymentStatus paymentStatus) {
+        Order order = order(OrderStatus.PENDING, paymentStatus);
+        found(order);
+
+        var ex = org.junit.jupiter.api.Assertions.assertThrows(com.memento3d.shared.exception.BusinessException.class,
+                () -> orderService.updateOrderStatus(order.getId(), OrderStatus.CONFIRMED, UUID.randomUUID(), Role.ROLE_MANAGER));
+
+        assertEquals("ORDER_NOT_PAID", ex.getErrorCode());
+        assertEquals(OrderStatus.PENDING, order.getStatus());
+        verify(orderRepository, never()).save(any(Order.class));
+        verify(applicationEventPublisher, never()).publishEvent(any(com.memento3d.orders.domain.event.OrderConfirmedEvent.class));
+    }
+
     @Test
-    @DisplayName("CURRENT: staff can move an unpaid PENDING order to CONFIRMED")
-    void staffCanConfirmUnpaidOrder() {
+    @DisplayName("staff cannot confirm an unpaid order through updateOrder either")
+    void staffCannotConfirmUnpaidOrderViaUpdateOrder() {
         Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+
+        var ex = org.junit.jupiter.api.Assertions.assertThrows(com.memento3d.shared.exception.BusinessException.class,
+                () -> orderService.updateOrder(order.getId(),
+                        com.memento3d.orders.api.request.UpdateOrderRequest.builder().status(OrderStatus.CONFIRMED).build(),
+                        UUID.randomUUID(), Role.ROLE_MANAGER));
+
+        assertEquals("ORDER_NOT_PAID", ex.getErrorCode());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = PaymentStatus.class, names = {"PAID", "SUCCESS"})
+    @DisplayName("staff can confirm an order once it is paid")
+    void staffCanConfirmPaidOrder(PaymentStatus paymentStatus) {
+        Order order = order(OrderStatus.PENDING, paymentStatus);
         found(order);
 
         OrderResponse response = orderService.updateOrderStatus(order.getId(), OrderStatus.CONFIRMED, UUID.randomUUID(), Role.ROLE_MANAGER);

@@ -81,10 +81,11 @@ class OrderStatusChangedEventTest {
         assertEquals("CANCELLED", cancelPayload.getValue().get("paymentStatus"));
 
         Order confirmed = order(userId, null);
+        confirmed.setStatus(OrderStatus.CONFIRMED);
         when(orderRepository.findById(confirmed.getId())).thenReturn(Optional.of(confirmed));
         lenient().when(printDesignService.isCustom(any())).thenReturn(false);
 
-        orderService.updateOrderStatus(confirmed.getId(), OrderStatus.CONFIRMED, UUID.randomUUID(), Role.ROLE_MANAGER);
+        orderService.updateOrderStatus(confirmed.getId(), OrderStatus.PROCESSING, UUID.randomUUID(), Role.ROLE_MANAGER);
 
         @SuppressWarnings("unchecked")
         ArgumentCaptor<Map<String, Object>> statusPayload = ArgumentCaptor.forClass(Map.class);
@@ -96,12 +97,13 @@ class OrderStatusChangedEventTest {
     @DisplayName("an order without a user fails loudly instead of being published with a made-up user id")
     void orderWithoutUserFailsLoudly() {
         Order orphan = order(null, PaymentStatus.PENDING);
+        orphan.setStatus(OrderStatus.CONFIRMED);
         when(orderRepository.findById(orphan.getId())).thenReturn(Optional.of(orphan));
         when(orderRepository.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
         lenient().when(printDesignService.isCustom(any())).thenReturn(false);
 
         assertThrows(IllegalStateException.class,
-                () -> orderService.updateOrderStatus(orphan.getId(), OrderStatus.CONFIRMED, UUID.randomUUID(), Role.ROLE_MANAGER));
+                () -> orderService.updateOrderStatus(orphan.getId(), OrderStatus.PROCESSING, UUID.randomUUID(), Role.ROLE_MANAGER));
 
         verifyNoInteractions(outboxPublisher);
     }

@@ -531,6 +531,7 @@ public class OrderServiceImpl implements OrderService {
             throw new InvalidOrderStatusException("Cannot transition order from " + order.getStatus() + " to " + nextStatus);
         }
         requireCustomProductionTransition(order,nextStatus);
+        requirePaidBeforeConfirmation(order, nextStatus);
 
         order.setStatus(nextStatus);
         Order saved = orderRepository.save(order);
@@ -594,6 +595,7 @@ public class OrderServiceImpl implements OrderService {
                 throw new InvalidOrderStatusException("Cannot transition order from " + order.getStatus() + " to " + request.getStatus());
             }
             requireCustomProductionTransition(order,request.getStatus());
+            requirePaidBeforeConfirmation(order, request.getStatus());
             order.setStatus(request.getStatus());
         }
 
@@ -879,6 +881,21 @@ public class OrderServiceImpl implements OrderService {
         String sequencePart = String.format("%06d", orderRepository.nextOrderCodeSequence());
         return "ORD-" + datePart + "-" + sequencePart;
     }
+    /**
+     * An order may only be CONFIRMED (and so enter production) once it has been paid. Payment confirmation moves the
+     * order to CONFIRMED itself (markAsPaid); this stops staff from confirming an unpaid order by hand. CASH orders
+     * are confirmed through the cash-payment confirmation, which marks the order paid first. Whether staff may
+     * confirm an unpaid CASH/COD order directly is an open business question (question 2).
+     */
+    private void requirePaidBeforeConfirmation(Order order, OrderStatus next) {
+        if (next == OrderStatus.CONFIRMED && (order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid())) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "ORDER_NOT_PAID",
+                    "Đơn hàng chưa được thanh toán nên không thể xác nhận để sản xuất.");
+        }
+    }
+
     private void requireCustomProductionTransition(Order order,OrderStatus next) {
         if(printDesignService.isCustom(order.getId())&&List.of(OrderStatus.CONFIRMED,OrderStatus.PROCESSING,OrderStatus.PRINTING,OrderStatus.READY).contains(next)) {
             printDesignService.requireReviewed(order.getId());
