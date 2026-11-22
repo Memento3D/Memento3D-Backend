@@ -16,7 +16,6 @@ import com.memento3d.scans.infrastructure.persistence.repository.ScanRepository;
 import com.memento3d.scans.infrastructure.persistence.repository.ScanVideoRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -36,7 +35,6 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -89,7 +87,6 @@ class ScanQuotaCharacterizationTest {
     void addImageByOwnerIncreasesOwnerQuota() throws Exception {
         stubSuccessfulUpload();
         when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
-        when(userRepository.findById(ownerId)).thenReturn(Optional.of(owner));
         MockMultipartFile file = new MockMultipartFile("file", "a.jpg", "image/jpeg", new byte[2_000]);
 
         scanService.addImageToScan(scan.getId(), file, null, ownerId, Role.ROLE_USER);
@@ -105,7 +102,6 @@ class ScanQuotaCharacterizationTest {
     void addImageQuotaExceededDoesNotUpload() throws Exception {
         owner.setStorageUsedBytes(999_500L);
         when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
-        when(userRepository.findById(ownerId)).thenReturn(Optional.of(owner));
         MockMultipartFile file = new MockMultipartFile("file", "a.jpg", "image/jpeg", new byte[2_000]);
 
         org.junit.jupiter.api.Assertions.assertThrows(
@@ -126,7 +122,6 @@ class ScanQuotaCharacterizationTest {
         scan.setTotalSizeBytes(1_500L);
         when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
         when(scanImageRepository.findById(image.getId())).thenReturn(Optional.of(image));
-        when(userRepository.findById(ownerId)).thenReturn(Optional.of(owner));
 
         scanService.deleteImageFromScan(scan.getId(), image.getId(), ownerId, Role.ROLE_USER);
 
@@ -136,16 +131,13 @@ class ScanQuotaCharacterizationTest {
     }
 
     @Test
-    @Disabled("Known bug (smell #5): quota is released from the caller, not the owner. Enabled by the fix commit.")
     @DisplayName("deleteImageFromScan: admin deleting an owner's image releases the OWNER's quota, not the admin's")
     void deleteImageByAdminReleasesOwnerQuota() {
         ScanImage image = imageOfSize(1_500L);
         scan.setFileCount(1);
         scan.setTotalSizeBytes(1_500L);
-        lenient().when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
-        lenient().when(scanImageRepository.findById(image.getId())).thenReturn(Optional.of(image));
-        lenient().when(userRepository.findById(ownerId)).thenReturn(Optional.of(owner));
-        lenient().when(userRepository.findById(adminId)).thenReturn(Optional.of(admin));
+        when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
+        when(scanImageRepository.findById(image.getId())).thenReturn(Optional.of(image));
 
         scanService.deleteImageFromScan(scan.getId(), image.getId(), adminId, Role.ROLE_ADMIN);
 
