@@ -799,8 +799,8 @@ public class OrderServiceImpl implements OrderService {
 
     private String generateOrderCode() {
         String datePart = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        String randPart = String.format("%04d", random.nextInt(10000));
-        return "ORD-" + datePart + "-" + randPart;
+        String sequencePart = String.format("%06d", orderRepository.nextOrderCodeSequence());
+        return "ORD-" + datePart + "-" + sequencePart;
     }
     private void requireCustomProductionTransition(Order order,OrderStatus next) {
         if(printDesignService.isCustom(order.getId())&&List.of(OrderStatus.CONFIRMED,OrderStatus.PROCESSING,OrderStatus.PRINTING,OrderStatus.READY).contains(next)) {

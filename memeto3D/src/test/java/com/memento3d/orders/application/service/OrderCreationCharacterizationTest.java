@@ -84,7 +84,7 @@ class OrderCreationCharacterizationTest {
 
         assertEquals(0, new BigDecimal("700000").compareTo(response.getTotalPrice()));
         assertEquals(OrderStatus.PENDING, response.getStatus());
-        assertTrue(response.getOrderCode().matches("ORD-\\d{8}-\\d{4}"));
+        assertTrue(response.getOrderCode().matches("ORD-\\d{8}-\\d{6,}"));
         assertTrue(cart.getItems().isEmpty());
         verify(cartRepository).save(cart);
     }
