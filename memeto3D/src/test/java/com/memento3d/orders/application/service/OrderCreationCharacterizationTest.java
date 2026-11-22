@@ -11,6 +11,8 @@ import com.memento3d.orders.domain.model.OrderStatus;
 import com.memento3d.orders.infrastructure.persistence.repository.OrderRepository;
 import com.memento3d.payment.domain.model.PaymentMethod;
 import com.memento3d.payment.domain.model.PaymentStatus;
+import com.memento3d.pricing.application.service.PricingEngineService;
+import com.memento3d.pricing.domain.model.PriceQuote;
 import com.memento3d.payment.infrastructure.persistence.repository.PaymentTransactionRepository;
 import com.memento3d.products.domain.model.Product;
 import com.memento3d.products.domain.model.ProductAvailability;
@@ -30,6 +32,8 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -43,6 +47,7 @@ class OrderCreationCharacterizationTest {
     @Mock private OrderRepository orderRepository;
     @Mock private CartRepository cartRepository;
     @Mock private PaymentTransactionRepository paymentTransactionRepository;
+    @Mock private PricingEngineService pricingEngineService;
 
     @InjectMocks private OrderServiceImpl orderService;
 
@@ -90,38 +95,33 @@ class OrderCreationCharacterizationTest {
     }
 
     @Test
-    @DisplayName("bespoke scan order without quote: client price >= 50,000 is accepted as-is (current behaviour)")
-    void scanOrderWithoutQuoteAcceptsClientPrice() {
+    @DisplayName("bespoke scan order without a quote is rejected whatever price the client sends (QUOTE_REQUIRED)")
+    void scanOrderWithoutQuoteIsRejected() {
         when(cartRepository.findWithItemsByCustomerId(userId)).thenReturn(Optional.empty());
 
-        OrderResponse response = orderService.createOrder(CreateOrderRequest.builder()
-                .scanId(UUID.randomUUID()).totalPrice(new BigDecimal("50000"))
-                .recipientName("A").shippingAddress("addr").phone("0912345678").build(), userId);
-
-        assertEquals(0, new BigDecimal("50000").compareTo(response.getTotalPrice()));
-        assertEquals(PaymentStatus.PENDING, response.getPaymentStatus());
-        assertEquals(1, response.getItems().size());
+        for (String clientPrice : new String[]{"1", "49999", "50000", "99999999"}) {
+            com.memento3d.shared.exception.BusinessException ex = assertThrows(
+                    com.memento3d.shared.exception.BusinessException.class,
+                    () -> orderService.createOrder(CreateOrderRequest.builder()
+                            .scanId(UUID.randomUUID()).totalPrice(new BigDecimal(clientPrice))
+                            .recipientName("A").shippingAddress("addr").phone("0912345678").build(), userId),
+                    "client price " + clientPrice);
+            assertEquals("QUOTE_REQUIRED", ex.getErrorCode());
+            assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, ex.getStatus());
+        }
+        verify(orderRepository, never()).save(any(Order.class));
     }
 
     @Test
-    @DisplayName("bespoke scan order without quote: client price below 50,000 is rejected as price tampering")
-    void scanOrderBelowMinimumPriceIsRejected() {
-        when(cartRepository.findWithItemsByCustomerId(userId)).thenReturn(Optional.empty());
-
-        com.memento3d.shared.exception.BusinessException ex = assertThrows(
-                com.memento3d.shared.exception.BusinessException.class,
-                () -> orderService.createOrder(CreateOrderRequest.builder()
-                        .scanId(UUID.randomUUID()).totalPrice(new BigDecimal("49999")).build(), userId));
-        assertEquals("PRICE_TAMPERING_DETECTED", ex.getErrorCode());
-    }
-
-    @Test
-    @DisplayName("pre-selected CASH payment creates a PENDING cash transaction")
+    @DisplayName("pre-selected CASH payment on a quoted scan order creates a PENDING cash transaction")
     void cashPreselectionCreatesPendingTransaction() {
+        UUID quoteId = UUID.randomUUID();
+        when(pricingEngineService.validateAndLockQuote(eq(quoteId), any(), eq(userId)))
+                .thenReturn(PriceQuote.builder().id(quoteId).userId(userId).totalAmount(new BigDecimal("80000")).build());
         when(cartRepository.findWithItemsByCustomerId(userId)).thenReturn(Optional.empty());
 
         orderService.createOrder(CreateOrderRequest.builder()
-                .scanId(UUID.randomUUID()).totalPrice(new BigDecimal("80000"))
+                .scanId(UUID.randomUUID()).quoteId(quoteId).totalPrice(new BigDecimal("80000"))
                 .paymentMethod(PaymentMethod.CASH).build(), userId);
 
         verify(paymentTransactionRepository).save(any(com.memento3d.payment.domain.model.PaymentTransaction.class));
