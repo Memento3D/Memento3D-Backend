@@ -660,12 +660,26 @@ public class OrderServiceImpl implements OrderService {
      * that have not started are cancelled.
      */
     private void onOrderCancelled(Order order, UUID actorId) {
+        cancelOpenPaymentTransactions(order.getId(), "Order cancelled");
         if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
             requestRefundReview(order, "ORDER_CANCELLED_AFTER_PAYMENT",
                     "Đơn hàng đã thanh toán nhưng bị hủy. Cần hoàn tiền cho khách hàng.",
                     "REFUND_FULL");
         }
         applicationEventPublisher.publishEvent(new OrderCancelledEvent(order.getId(), actorId));
+    }
+
+    /**
+     * Cancels the order's open (PENDING) payment transactions. This only stops our side from treating them as
+     * payable; a gateway callback that still arrives is handled by {@link #updateOrderStatusPaid} (a payment for a
+     * closed order is queued for refund, never silently accepted).
+     */
+    private void cancelOpenPaymentTransactions(UUID orderId, String reason) {
+        for (PaymentTransaction tx : paymentTransactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)) {
+            tx.markCancelled(reason);
+            paymentTransactionRepository.save(tx);
+            log.info("Cancelled pending payment transaction {} of order {}: {}", tx.getId(), orderId, reason);
+        }
     }
 
     /** Queues a REFUND manual review for the order (deduplicated per order while a review is still pending). */
@@ -778,10 +792,16 @@ public class OrderServiceImpl implements OrderService {
             if (finalPrice != null && finalPrice.compareTo(BigDecimal.ZERO) > 0) {
                 BigDecimal discount = order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO;
                 BigDecimal shipping = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
+                BigDecimal previousTotal = order.getTotalPrice();
                 order.setSubtotal(finalPrice);
                 order.setTotalPrice(finalPrice.subtract(discount).add(shipping));
                 if(printDesignService.isCustom(orderId))for(var item:order.getItems()) {
                     item.setUnitPrice(finalPrice);item.setSubtotal(finalPrice);
+                }
+                // A payment attempt opened for the old price must not stay payable: the customer would pay the old
+                // amount and the order would be marked paid at the wrong price.
+                if (previousTotal == null || previousTotal.compareTo(order.getTotalPrice()) != 0) {
+                    cancelOpenPaymentTransactions(orderId, "Order price changed from " + previousTotal + " to " + order.getTotalPrice());
                 }
             }
             log.info("Order ID={} approved as FEASIBLE by manager ID={}", orderId, managerId);

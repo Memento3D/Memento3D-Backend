@@ -127,16 +127,15 @@ class PaymentCreationCharacterizationTest {
     }
 
     @Test
-    @DisplayName("CURRENT: a pending transaction with a stale amount is reused even though the order total changed")
-    void staleAmountPendingTransactionIsReused() {
+    @DisplayName("a pending transaction whose amount no longer matches the order total is cancelled and replaced")
+    void staleAmountPendingTransactionIsReplaced() {
         PaymentTransaction stale = pending(PaymentMethod.MOMO, "80000");
         when(transactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(java.util.List.of(stale));
 
         PaymentResponse response = paymentService.createPayment(request(PaymentMethod.MOMO), userId);
 
-        assertEquals(stale.getId(), response.getPaymentId());
-        assertEquals(0, new BigDecimal("80000").compareTo(response.getAmount()), "customer would pay the old amount");
-        assertTrue(order.getTotalPrice().compareTo(response.getAmount()) != 0);
-        verify(transactionRepository, times(0)).save(any(PaymentTransaction.class));
+        assertNotEquals(stale.getId(), response.getPaymentId());
+        assertEquals(PaymentStatus.CANCELLED, stale.getStatus());
+        assertEquals(0, order.getTotalPrice().compareTo(response.getAmount()), "the customer is asked for the current total");
     }
 }
