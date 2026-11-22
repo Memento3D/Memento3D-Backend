@@ -58,8 +58,6 @@ public class OrderServiceImpl implements OrderService {
     private static final String DEFAULT_CURRENCY = "VND";
     private static final String FULFILLMENT_TYPE_PHYSICAL = "PHYSICAL";
     private static final String PAYMENT_TYPE_FULL = "FULL_PAYMENT";
-    /** Smallest client-supplied price (VND) accepted for a bespoke scan order that has no server quote. */
-    private static final BigDecimal MIN_BESPOKE_PRICE_VND = BigDecimal.valueOf(50000);
     /** Refund share proposed to the reviewer when a customer cancels an order already in production. */
     private static final BigDecimal CANCEL_DURING_PRODUCTION_REFUND_RATIO = BigDecimal.valueOf(0.50);
     /** A refund is certainly owed (money was collected for an order that will not be fulfilled). */
@@ -340,16 +338,15 @@ public class OrderServiceImpl implements OrderService {
 
     /** Bespoke scan 3D order: the price must be server-authoritative (a verified quote), see the minimum below. */
     private Order createScanOrder(CreateOrderRequest request, UUID userId, String orderCode, BigDecimal serverVerifiedPrice) {
-        BigDecimal finalBespokePrice = serverVerifiedPrice;
-        if (finalBespokePrice == null) {
-            if (request.getTotalPrice() == null || request.getTotalPrice().compareTo(MIN_BESPOKE_PRICE_VND) < 0) {
-                throw new com.memento3d.shared.exception.BusinessException(
-                        org.springframework.http.HttpStatus.BAD_REQUEST,
-                        "PRICE_TAMPERING_DETECTED",
-                        "Giá trị đơn hàng chế tác 3D không hợp lệ hoặc bị can thiệp. Vui lòng nhận báo giá chính xác từ hệ thống.");
-            }
-            finalBespokePrice = request.getTotalPrice();
+        // The price is never taken from the client: it must come from a server-verified quote (validateAndLockQuote
+        // already checked ownership, expiry, single use and that the submitted amount matches the quote).
+        if (serverVerifiedPrice == null) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "QUOTE_REQUIRED",
+                    "Đơn hàng chế tác 3D cần một báo giá hợp lệ từ hệ thống (quoteId). Vui lòng nhận báo giá trước khi đặt hàng.");
         }
+        BigDecimal finalBespokePrice = serverVerifiedPrice;
 
         Order order = baseOrderBuilder(request, userId, orderCode, finalBespokePrice, finalBespokePrice)
                 .scanId(request.getScanId())
