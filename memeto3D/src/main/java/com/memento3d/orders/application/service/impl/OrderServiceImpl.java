@@ -113,8 +113,21 @@ public class OrderServiceImpl implements OrderService {
     public void updateOrderStatusPaid(UUID orderId) {
         Order order = orderRepository.findWithItemsById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found with ID: " + orderId));
-        if (order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.SUCCESS) {
-            log.info("Order {} is already paid", orderId);
+        // Callers invoke this only after moving a payment transaction to SUCCESS/PAID for the first time, so reaching
+        // here for an order that is closed or already paid means money arrived that the order cannot absorb.
+        // Never grant entitlements or announce a successful payment in that case: queue a refund instead.
+        if (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.REFUNDED) {
+            requestRefundReview(order, "PAYMENT_RECEIVED_FOR_CLOSED_ORDER",
+                    "Nhận được thanh toán thành công cho đơn hàng đã " + order.getStatus()
+                            + ". Không cấp quyền; cần hoàn tiền cho khách hàng.",
+                    "REFUND_FULL");
+            return;
+        }
+        if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
+            requestRefundReview(order, "DUPLICATE_PAYMENT",
+                    "Đơn hàng đã được thanh toán trước đó nhưng nhận thêm một giao dịch thanh toán thành công khác."
+                            + " Cần hoàn lại giao dịch thừa.",
+                    "REFUND_DUPLICATE_PAYMENT");
             return;
         }
         order.markAsPaid();
