@@ -261,6 +261,97 @@ class OrderPaymentLifecycleCharacterizationTest {
         verify(applicationEventPublisher, never()).publishEvent(any(OrderCancelledEvent.class));
     }
 
+    // ------------------------------------------------------- unpaid order expiry (payment window)
+
+    private static final java.time.Instant NOW = java.time.Instant.parse("2026-11-22T10:00:00Z");
+    private static final java.time.Instant CREATED_BEFORE = NOW.minus(java.time.Duration.ofHours(24));
+    private static final java.time.Instant GRACE_CUTOFF = NOW.minus(java.time.Duration.ofMinutes(60));
+
+    private Order unpaidOrderCreatedAt(java.time.Instant createdAt) {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        order.setScanId(null); // a plain, payable order
+        order.setCreatedAt(createdAt);
+        found(order);
+        return order;
+    }
+
+    @Test
+    @DisplayName("an unpaid order older than the payment window is cancelled and its open payment attempts with it")
+    void expiredUnpaidOrderIsCancelled() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(30)));
+        var oldAttempt = pendingTx(order);
+        oldAttempt.setCreatedAt(NOW.minus(java.time.Duration.ofHours(29)));
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING)).thenReturn(java.util.List.of(oldAttempt));
+
+        boolean cancelled = orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF);
+
+        assertTrue(cancelled);
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+        assertEquals(PaymentStatus.CANCELLED, order.getPaymentStatus());
+        assertEquals(PaymentStatus.CANCELLED, oldAttempt.getStatus());
+        verify(applicationEventPublisher).publishEvent(new OrderCancelledEvent(order.getId(), null));
+        verify(manualReviewService, never()).enqueueReview(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("an order still inside its payment window is left alone")
+    void recentOrderIsNotCancelled() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(2)));
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertEquals(false, orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF));
+        assertEquals(OrderStatus.PENDING, order.getStatus());
+    }
+
+    @Test
+    @DisplayName("an order that got paid in the meantime is never cancelled")
+    void paidOrderIsNotCancelled() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(30)));
+        order.setPaymentStatus(PaymentStatus.PAID);
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertEquals(false, orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF));
+        assertEquals(OrderStatus.PENDING, order.getStatus());
+        verify(orderRepository, never()).save(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("a customer who opened a payment attempt within the grace period is not cancelled mid-payment")
+    void paymentInFlightIsNotCancelled() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(30)));
+        var recentAttempt = pendingTx(order);
+        recentAttempt.setCreatedAt(NOW.minus(java.time.Duration.ofMinutes(10)));
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+        when(paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING)).thenReturn(java.util.List.of(recentAttempt));
+
+        assertEquals(false, orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF));
+        assertEquals(PaymentStatus.PENDING, recentAttempt.getStatus());
+    }
+
+    @Test
+    @DisplayName("a bespoke order still waiting for the workshop quote is not 'waiting for payment' and is not expired")
+    void orderAwaitingWorkshopReviewIsNotCancelled() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(30)));
+        order.setScanId(UUID.randomUUID());
+        order.setFeasibilityStatus("PENDING_REVIEW");
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertEquals(false, orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF));
+        assertEquals(OrderStatus.PENDING, order.getStatus());
+    }
+
+    @Test
+    @DisplayName("a bespoke order whose quote was approved but never paid does expire")
+    void approvedButUnpaidBespokeOrderIsCancelled() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(30)));
+        order.setScanId(UUID.randomUUID());
+        order.setFeasibilityStatus("FEASIBLE");
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertTrue(orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF));
+    }
+
     // ------------------------------------------------------------ delivery detail changes
 
     private com.memento3d.orders.api.request.UpdateOrderRequest newAddress() {

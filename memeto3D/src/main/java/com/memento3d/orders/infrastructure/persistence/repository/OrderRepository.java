@@ -25,6 +25,17 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     Optional<Order> findByOrderCode(String orderCode);
 
+    /**
+     * Ids of the oldest orders in the given statuses that were created before {@code cutoff} and are not paid
+     * (payment status null or not in {@code paidStatuses}). The caller re-checks every order under a row lock.
+     */
+    @Query("SELECT o.id FROM Order o WHERE o.status IN :statuses AND o.createdAt < :cutoff "
+            + "AND (o.paymentStatus IS NULL OR o.paymentStatus NOT IN :paidStatuses) ORDER BY o.createdAt ASC")
+    List<UUID> findUnpaidOrderIdsCreatedBefore(@Param("statuses") java.util.Collection<OrderStatus> statuses,
+                                               @Param("paidStatuses") java.util.Collection<com.memento3d.payment.domain.model.PaymentStatus> paidStatuses,
+                                               @Param("cutoff") java.time.Instant cutoff,
+                                               Pageable pageable);
+
     /** Loads the order with a row lock (SELECT ... FOR UPDATE) so concurrent payment attempts are serialized. */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT o FROM Order o WHERE o.id = :id")
