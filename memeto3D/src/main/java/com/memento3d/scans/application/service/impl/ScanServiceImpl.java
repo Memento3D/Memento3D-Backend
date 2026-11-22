@@ -510,20 +510,6 @@ public class ScanServiceImpl implements ScanService {
         String originalFilename = fileSecurityValidator.sanitizeFilename(rawFilename);
         String ext = extractExtension(originalFilename);
 
-//        // 11. Simulate storage persistence.
-//        //     In production this would delegate to a StorageService (S3 / MinIO).
-//        //     The storage_path convention follows /{user_id}/{scan_id}/{uuid}.{ext}
-//        UUID imageId = UUID.randomUUID();
-//        String storagePath = "/" + currentUserId + "/" + scanId + "/" + imageId + "." + ext;
-//
-//        // 12. Read file bytes (needed for hash/metadata in production; kept simple here)
-//        byte[] bytes;
-//        try {
-//            bytes = file.getBytes();
-//        } catch (IOException e) {
-//            log.error("Failed to read uploaded file bytes for scan {}: {}", scanId, e.getMessage());
-//            throw new InvalidFileFormatException("Failed to read file: " + e.getMessage());
-//        }
         // 11. Generate image ID
         UUID imageId = UUID.randomUUID();
         UUID ownerId = scan.getUser().getId();
@@ -580,7 +566,6 @@ public class ScanServiceImpl implements ScanService {
                     .cloudinaryAssetId(assetId)
                     .cloudinaryPublicId(publicId)
 
-//                    .storagePath(storagePath)
                     // Image metadata
                     .thumbnailPath(null)          // generated asynchronously by a background job
                     .fileSizeBytes(file.getSize())
@@ -598,7 +583,6 @@ public class ScanServiceImpl implements ScanService {
                     .build();
             entityManager.persist(image);
             entityManager.flush();
-//            scanImageRepository.saveAndFlush(image);
 
             // 15. Update scan counters and promote status to 'uploading' if still draft
             // Upload Cloudinary và lưu ScanImage đã thành công.
@@ -898,12 +882,6 @@ public class ScanServiceImpl implements ScanService {
      * current user does not own the scan and is not admin/operator.
      */
     private void enforceOwnership(Scan scan, UUID currentUserId, Role currentUserRole, UUID scanId) {
-//        boolean isPrivileged = currentUserRole == Role.ROLE_ADMIN || currentUserRole == Role.ROLE_OPERATOR;
-//        if (!isPrivileged && (scan.getUser() == null || !scan.getUser().getId().equals(currentUserId))) {
-//            log.warn("Access denied for user {} to scan {} owned by {}",
-//                    currentUserId, scanId, scan.getUser() != null ? scan.getUser().getId() : null);
-//            throw new ResourceNotFoundException("Scan not found with ID: " + scanId);
-//        }
         scanAccessGuard.requireAccess(
                 scan,
                 currentUserId,
