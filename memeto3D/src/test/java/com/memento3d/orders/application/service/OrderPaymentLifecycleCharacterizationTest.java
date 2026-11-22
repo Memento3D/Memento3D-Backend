@@ -27,6 +27,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -106,8 +108,8 @@ class OrderPaymentLifecycleCharacterizationTest {
     }
 
     @Test
-    @DisplayName("payment notification repeated for an already-paid order is idempotent for the order itself")
-    void repeatedPaymentDoesNotReprocessOrder() {
+    @DisplayName("a second successful payment for an already-paid order is not re-processed and is queued for refund")
+    void secondPaymentForPaidOrderIsQueuedForRefund() {
         Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PAID);
         found(order);
 
@@ -115,21 +117,26 @@ class OrderPaymentLifecycleCharacterizationTest {
 
         verify(entitlementService, never()).grantEntitlement(any(), any(), any(), anyString(), any(), any());
         verify(outboxPublisher, never()).publish(any(), any(), eq("PAYMENT_SUCCEEDED"), any());
+        verify(manualReviewService).enqueueReview(eq(ReviewType.REFUND), eq(ReviewPriority.HIGH), eq(order.getId()),
+                any(), eq(userId), any(), eq("DUPLICATE_PAYMENT"), anyString(), eq("REFUND_DUPLICATE_PAYMENT"));
     }
 
-    @Test
-    @DisplayName("CURRENT: payment arriving for a CANCELLED order marks it PAID and grants entitlements (no refund)")
-    void latePaymentOnCancelledOrderIsAccepted() {
-        Order order = order(OrderStatus.CANCELLED, PaymentStatus.CANCELLED);
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"CANCELLED", "REFUNDED"})
+    @DisplayName("payment arriving for a closed order: no entitlements, no PAYMENT_SUCCEEDED, order untouched, refund queued")
+    void latePaymentOnClosedOrderIsQueuedForRefund(OrderStatus closed) {
+        Order order = order(closed, PaymentStatus.CANCELLED);
         found(order);
 
         orderService.updateOrderStatusPaid(order.getId());
 
-        assertEquals(OrderStatus.CANCELLED, order.getStatus());
-        assertEquals(PaymentStatus.PAID, order.getPaymentStatus());
-        verify(entitlementService, times(2)).grantEntitlement(any(), any(), any(), eq("SCAN"), any(), any());
-        verify(outboxPublisher).publish(eq("ORDER"), eq(order.getId().toString()), eq("PAYMENT_SUCCEEDED"), any());
-        verify(manualReviewService, never()).enqueueReview(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        assertEquals(closed, order.getStatus());
+        assertEquals(PaymentStatus.CANCELLED, order.getPaymentStatus(), "the order itself must not become PAID");
+        verify(entitlementService, never()).grantEntitlement(any(), any(), any(), anyString(), any(), any());
+        verify(outboxPublisher, never()).publish(any(), any(), eq("PAYMENT_SUCCEEDED"), any());
+        verify(applicationEventPublisher, never()).publishEvent(any(com.memento3d.orders.domain.event.OrderConfirmedEvent.class));
+        verify(manualReviewService).enqueueReview(eq(ReviewType.REFUND), eq(ReviewPriority.HIGH), eq(order.getId()),
+                any(), eq(userId), any(), eq("PAYMENT_RECEIVED_FOR_CLOSED_ORDER"), anyString(), eq("REFUND_FULL"));
     }
 
     // ------------------------------------------------------------------------ cancelling
