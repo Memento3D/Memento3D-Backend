@@ -42,7 +42,7 @@ class CustomPrintCheckoutTest {
     }
     @Test void customOrderCannotPayOrEnterProductionBeforeQuoteAcceptanceAndPayment() {
         UUID id=UUID.randomUUID();var order=Order.builder().id(id).userId(user).scanId(scan).status(OrderStatus.PENDING).totalPrice(BigDecimal.ZERO).build();
-        when(orders.findById(id)).thenReturn(Optional.of(order));when(designs.isCustom(id)).thenReturn(true);
+        when(orders.findById(id)).thenReturn(Optional.of(order));when(orders.findByIdForUpdate(id)).thenReturn(Optional.of(order));when(designs.isCustom(id)).thenReturn(true);
         assertThrows(BusinessException.class,()->service.validateOrderForPayment(id,user));
         assertThrows(BusinessException.class,()->service.updateOrderStatus(id,OrderStatus.CONFIRMED,UUID.randomUUID(),Role.ROLE_MANAGER));
         verify(orders,never()).save(any());

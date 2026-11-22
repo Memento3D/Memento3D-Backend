@@ -89,7 +89,7 @@ class PaymentCreationCharacterizationTest {
     @DisplayName("same method, same amount: the open pending transaction is returned instead of creating another")
     void reusesMatchingPendingTransaction() {
         PaymentTransaction existing = pending(PaymentMethod.MOMO, "100000");
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(Optional.of(existing));
+        when(transactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(java.util.List.of(existing));
 
         PaymentResponse response = paymentService.createPayment(request(PaymentMethod.MOMO), userId);
 
@@ -97,22 +97,40 @@ class PaymentCreationCharacterizationTest {
     }
 
     @Test
-    @DisplayName("CURRENT: switching payment method leaves the old pending transaction open and creates a second one")
-    void switchingMethodLeavesOldPendingOpen() {
+    @DisplayName("switching payment method cancels the old pending transaction and creates a new one")
+    void switchingMethodCancelsOldPending() {
         PaymentTransaction momo = pending(PaymentMethod.MOMO, "100000");
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(Optional.of(momo));
+        when(transactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(java.util.List.of(momo));
 
         PaymentResponse response = paymentService.createPayment(request(PaymentMethod.ZALOPAY), userId);
 
         assertNotEquals(momo.getId(), response.getPaymentId());
-        assertEquals(PaymentStatus.PENDING, momo.getStatus(), "the MoMo transaction is still payable");
+        assertEquals(PaymentStatus.CANCELLED, momo.getStatus(), "the MoMo attempt must no longer be payable");
+        verify(transactionRepository).save(momo);
+    }
+
+    @Test
+    @DisplayName("duplicate pending rows of the same method collapse into one: the first is returned, the rest are cancelled")
+    void duplicatePendingRowsAreCollapsed() {
+        PaymentTransaction first = pending(PaymentMethod.MOMO, "100000");
+        PaymentTransaction second = pending(PaymentMethod.MOMO, "100000");
+        PaymentTransaction zalo = pending(PaymentMethod.ZALOPAY, "100000");
+        when(transactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING))
+                .thenReturn(java.util.List.of(first, second, zalo));
+
+        PaymentResponse response = paymentService.createPayment(request(PaymentMethod.MOMO), userId);
+
+        assertEquals(first.getId(), response.getPaymentId());
+        assertEquals(PaymentStatus.PENDING, first.getStatus());
+        assertEquals(PaymentStatus.CANCELLED, second.getStatus());
+        assertEquals(PaymentStatus.CANCELLED, zalo.getStatus());
     }
 
     @Test
     @DisplayName("CURRENT: a pending transaction with a stale amount is reused even though the order total changed")
     void staleAmountPendingTransactionIsReused() {
         PaymentTransaction stale = pending(PaymentMethod.MOMO, "80000");
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(Optional.of(stale));
+        when(transactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(java.util.List.of(stale));
 
         PaymentResponse response = paymentService.createPayment(request(PaymentMethod.MOMO), userId);
 

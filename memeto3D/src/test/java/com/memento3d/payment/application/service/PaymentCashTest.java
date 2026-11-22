@@ -75,7 +75,7 @@ class PaymentCashTest {
         when(orderService.validateOrderForPayment(orderId, customerId)).thenReturn(order);
         when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS)).thenReturn(Optional.empty());
         when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PAID)).thenReturn(Optional.empty());
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(Optional.empty());
+        when(transactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(java.util.List.of());
         when(transactionRepository.save(any(PaymentTransaction.class))).thenAnswer(i -> {
             PaymentTransaction t = i.getArgument(0);
             t.setId(UUID.randomUUID());
