@@ -83,6 +83,16 @@ public class PrintJobServiceImpl implements PrintJobService {
 
             if(request.getOrderItemId()!=null && order.getItems().stream().noneMatch(i->i.getId().equals(request.getOrderItemId())))
                 throw new BusinessException(HttpStatus.BAD_REQUEST,"ORDER_ITEM_MISMATCH","Order item does not belong to this order");
+            // Production must not start for an order that was cancelled or has not been paid.
+            if (order.getStatus() == com.memento3d.orders.domain.model.OrderStatus.CANCELLED
+                    || order.getStatus() == com.memento3d.orders.domain.model.OrderStatus.REFUNDED) {
+                throw new BusinessException(HttpStatus.CONFLICT, "ORDER_CLOSED",
+                        "Cannot create a print job for an order that is " + order.getStatus());
+            }
+            if (order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid()) {
+                throw new BusinessException(HttpStatus.CONFLICT, "ORDER_NOT_PAID",
+                        "Cannot create a print job for an order that has not been paid");
+            }
             if(printDesignService.isCustom(order.getId())) {
                 entityManager.lock(order,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
                 if(order.getStatus()!=com.memento3d.orders.domain.model.OrderStatus.PROCESSING
