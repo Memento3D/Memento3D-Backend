@@ -40,6 +40,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import com.memento3d.assets.infrastructure.storage.CloudinaryStorageService;
 import com.memento3d.scans.application.service.ScanAccessGuard;
@@ -558,64 +560,103 @@ public class ScanServiceImpl implements ScanService {
         Number width = (Number) uploadResult.get("width");
         Number height = (Number) uploadResult.get("height");
 
-        if (assetId == null || publicId == null) {
-            throw new IllegalStateException(
-                    "Cloudinary returned incomplete upload metadata"
-            );
+        // The asset now exists on Cloudinary but is not yet referenced by the database. If anything below fails the
+        // transaction rolls back and the asset would be orphaned, so it is deleted as a compensating action.
+        try {
+            if (assetId == null || publicId == null) {
+                throw new IllegalStateException(
+                        "Cloudinary returned incomplete upload metadata"
+                );
+            }
+
+            // 13. Reserve quota atomically (check + increment in one UPDATE) so concurrent uploads cannot
+            //     overshoot the quota or lose each other's increment.
+            if (userRepository.tryReserveStorage(ownerId, file.getSize()) == 0) {
+                log.warn("Quota exceeded for user {} while reserving {} bytes", ownerId, file.getSize());
+                throw new StorageQuotaExceededException("Xoá scan cũ để tiếp tục");
+            }
+
+            // 14. Persist ScanImage record
+            ScanImage image = ScanImage.builder()
+                    .id(imageId)
+                    .scan(scan)
+                    .originalFilename(originalFilename)
+
+                    // Cloudinary storage
+                    .storagePath(publicId)
+                    .cloudinaryAssetId(assetId)
+                    .cloudinaryPublicId(publicId)
+
+//                    .storagePath(storagePath)
+                    // Image metadata
+                    .thumbnailPath(null)          // generated asynchronously by a background job
+                    .fileSizeBytes(file.getSize())
+                    .mimeType(file.getContentType())
+                    .width(width != null ? width.intValue() : null)
+                    .height(height != null ? height.intValue() : null)
+                    .format(ext)
+
+                    // Existing business logic
+                    .sortOrder(nextSortOrder)
+                    .viewHint(viewHint)
+                    .uploadStatus(ScanImageUploadStatus.uploaded)
+                    .isExcluded(false)
+                    .needsQualityCheck(priorQcExists)
+                    .build();
+            entityManager.persist(image);
+            entityManager.flush();
+//            scanImageRepository.saveAndFlush(image);
+
+            // 15. Update scan counters and promote status to 'uploading' if still draft
+            // Upload Cloudinary và lưu ScanImage đã thành công.
+            // uploaded chỉ thể hiện đã có input, không có nghĩa đã vượt qua QC.
+            scan.setFileCount(scan.getFileCount() + 1);
+            scan.setTotalSizeBytes(scan.getTotalSizeBytes() + file.getSize());
+            scan.setStatus(ScanStatus.uploaded);
+            scan.setUpdatedAt(Instant.now());
+            scanRepository.saveAndFlush(scan);
+
+            log.info("Image {} added to scan {} (sort_order={}, needsQC={})",
+                    imageId, scanId, nextSortOrder, priorQcExists);
+
+            return ScanImageUploadResponse.builder()
+                    .image(ScanImageResponse.fromEntity(image))
+                    .scanFileCount(scan.getFileCount())
+                    .scanTotalSizeBytes(scan.getTotalSizeBytes())
+                    .build();
+        } catch (RuntimeException e) {
+            deleteOrphanedAssetQuietly(publicId, scanId);
+            throw e;
         }
+    }
 
-        // 13. Persist ScanImage record
-        ScanImage image = ScanImage.builder()
-                .id(imageId)
-                .scan(scan)
-                .originalFilename(originalFilename)
+    /** Deletes the Cloudinary image after the surrounding transaction commits (immediately if there is none). */
+    private void deleteAssetAfterCommit(String publicId, UUID scanId) {
+        if (publicId == null) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    deleteOrphanedAssetQuietly(publicId, scanId);
+                }
+            });
+        } else {
+            deleteOrphanedAssetQuietly(publicId, scanId);
+        }
+    }
 
-                // Cloudinary storage
-                .storagePath(publicId)
-                .cloudinaryAssetId(assetId)
-                .cloudinaryPublicId(publicId)
-
-//                .storagePath(storagePath)
-                // Image metadata
-                .thumbnailPath(null)          // generated asynchronously by a background job
-                .fileSizeBytes(file.getSize())
-                .mimeType(file.getContentType())
-                .width(width != null ? width.intValue() : null)
-                .height(height != null ? height.intValue() : null)
-                .format(ext)
-
-                // Existing business logic
-                .sortOrder(nextSortOrder)
-                .viewHint(viewHint)
-                .uploadStatus(ScanImageUploadStatus.uploaded)
-                .isExcluded(false)
-                .needsQualityCheck(priorQcExists)
-                .build();
-        entityManager.persist(image);
-        entityManager.flush();
-//        scanImageRepository.saveAndFlush(image);
-
-        // 14. Update scan counters and promote status to 'uploading' if still draft
-        // Upload Cloudinary và lưu ScanImage đã thành công.
-        // uploaded chỉ thể hiện đã có input, không có nghĩa đã vượt qua QC.
-        scan.setFileCount(scan.getFileCount() + 1);
-        scan.setTotalSizeBytes(scan.getTotalSizeBytes() + file.getSize());
-        scan.setStatus(ScanStatus.uploaded);
-        scan.setUpdatedAt(Instant.now());
-        scanRepository.saveAndFlush(scan);
-
-        // 15. Update user quota
-        user.setStorageUsedBytes(storageUsed + file.getSize());
-        userRepository.saveAndFlush(user);
-
-        log.info("Image {} added to scan {} (sort_order={}, needsQC={})",
-                imageId, scanId, nextSortOrder, priorQcExists);
-
-        return ScanImageUploadResponse.builder()
-                .image(ScanImageResponse.fromEntity(image))
-                .scanFileCount(scan.getFileCount())
-                .scanTotalSizeBytes(scan.getTotalSizeBytes())
-                .build();
+    /** Best-effort removal of a Cloudinary image that is no longer (or never became) referenced by the database. */
+    private void deleteOrphanedAssetQuietly(String publicId, UUID scanId) {
+        if (publicId == null) {
+            return;
+        }
+        try {
+            cloudinaryStorageService.deleteAsset(publicId, "image");
+        } catch (IOException | RuntimeException ex) {
+            log.error("Could not remove orphaned Cloudinary asset '{}' for scan {}: {}", publicId, scanId, ex.getMessage());
+        }
     }
 
     @Override
@@ -737,6 +778,7 @@ public class ScanServiceImpl implements ScanService {
 
         // 6. Capture size before deletion for quota update
         long imageSizeBytes = image.getFileSizeBytes();
+        String cloudinaryPublicId = image.getCloudinaryPublicId();
 
         // 7. Hard-delete the image (not soft-delete, as per spec)
         // Cascade constraints will automatically delete related image_quality_results
@@ -753,9 +795,11 @@ public class ScanServiceImpl implements ScanService {
         scanRepository.saveAndFlush(scan);
 
         // 9. Update user quota (release storage)
-        User user = requireScanOwner(scan);
-        user.setStorageUsedBytes(Math.max(0L, user.storageUsedOrZero() - imageSizeBytes));
-        userRepository.saveAndFlush(user);
+        userRepository.releaseStorage(requireScanOwner(scan).getId(), imageSizeBytes);
+
+        // 10. Remove the Cloudinary asset only once the database change is committed, so a rollback never leaves
+        //     a row that points at a file we already destroyed.
+        deleteAssetAfterCommit(cloudinaryPublicId, scanId);
 
         log.info("Successfully deleted image {} from scan {}, freed {} bytes, new file_count: {}",
                 imageId, scanId, imageSizeBytes, newFileCount);
@@ -991,8 +1035,7 @@ public class ScanServiceImpl implements ScanService {
 
         User user = scan.getUser();
         if (user != null) {
-            user.setStorageUsedBytes(Math.max(0L, user.storageUsedOrZero() - videoSize));
-            userRepository.save(user);
+            userRepository.releaseStorage(user.getId(), videoSize);
         }
     }
 
