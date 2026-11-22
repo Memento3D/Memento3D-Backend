@@ -194,15 +194,71 @@ class OrderPaymentLifecycleCharacterizationTest {
         verify(applicationEventPublisher).publishEvent(new OrderCancelledEvent(order.getId(), managerId));
     }
 
-    @Test
-    @DisplayName("CURRENT: a customer can cancel an order that is already SHIPPED")
-    void customerCanCancelShippedOrder() {
-        Order order = order(OrderStatus.SHIPPED, PaymentStatus.PAID);
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PENDING", "PENDING_PAYMENT", "CONFIRMED"})
+    @DisplayName("a customer can cancel by themselves before production starts")
+    void customerCanCancelBeforeProduction(OrderStatus status) {
+        Order order = order(status, PaymentStatus.PENDING);
         found(order);
 
         orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
 
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PROCESSING", "PRINTING", "READY", "SHIPPED"})
+    @DisplayName("a customer cannot cancel once production has started or the order has shipped: rejected, nothing changes")
+    void customerCannotCancelAfterProductionStarted(OrderStatus status) {
+        Order order = order(status, PaymentStatus.PAID);
+        found(order);
+
+        var ex = org.junit.jupiter.api.Assertions.assertThrows(com.memento3d.shared.exception.BusinessException.class,
+                () -> orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER));
+
+        assertEquals(status == OrderStatus.PRINTING || status == OrderStatus.READY ? "ORDER_IN_PRODUCTION" : "ORDER_NOT_CANCELLABLE",
+                ex.getErrorCode());
+        assertEquals(status, order.getStatus());
+        verify(orderRepository, never()).save(any(Order.class));
+        verify(manualReviewService, never()).enqueueReview(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(applicationEventPublisher, never()).publishEvent(any(OrderCancelledEvent.class));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"DELIVERED", "COMPLETED"})
+    @DisplayName("nobody can cancel a delivered or completed order")
+    void deliveredOrCompletedCannotBeCancelled(OrderStatus status) {
+        Order order = order(status, PaymentStatus.PAID);
+        found(order);
+
+        org.junit.jupiter.api.Assertions.assertThrows(com.memento3d.orders.domain.exception.InvalidOrderStatusException.class,
+                () -> orderService.cancelOrder(order.getId(), userId, Role.ROLE_MANAGER));
+    }
+
+    @Test
+    @DisplayName("staff can still cancel an order that is being printed, and a paid one is queued for refund")
+    void staffCanCancelOrderInProduction() {
+        Order order = order(OrderStatus.PRINTING, PaymentStatus.PAID);
+        found(order);
+
+        orderService.cancelOrder(order.getId(), UUID.randomUUID(), Role.ROLE_MANAGER);
+
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+        verify(manualReviewService).enqueueReview(eq(ReviewType.REFUND), any(), eq(order.getId()), any(), any(), any(),
+                eq("ORDER_CANCELLED_AFTER_PAYMENT"), anyString(), eq("REFUND_FULL"));
+    }
+
+    @Test
+    @DisplayName("cancelling an already cancelled order is a no-op (no second refund review, no second event)")
+    void repeatedCancelIsIdempotent() {
+        Order order = order(OrderStatus.CANCELLED, PaymentStatus.PAID);
+        found(order);
+
+        orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
+
+        verify(orderRepository, never()).save(any(Order.class));
+        verify(manualReviewService, never()).enqueueReview(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(applicationEventPublisher, never()).publishEvent(any(OrderCancelledEvent.class));
     }
 
     // ----------------------------------------------------------- open payment attempts

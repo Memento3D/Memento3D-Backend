@@ -58,8 +58,9 @@ public class OrderServiceImpl implements OrderService {
     private static final String DEFAULT_CURRENCY = "VND";
     private static final String FULFILLMENT_TYPE_PHYSICAL = "PHYSICAL";
     private static final String PAYMENT_TYPE_FULL = "FULL_PAYMENT";
-    /** Refund share proposed to the reviewer when a customer cancels an order already in production. */
-    private static final BigDecimal CANCEL_DURING_PRODUCTION_REFUND_RATIO = BigDecimal.valueOf(0.50);
+    /** Order statuses in which a customer may cancel by themselves (production has not started). */
+    private static final java.util.Set<OrderStatus> CUSTOMER_CANCELLABLE_STATUSES = java.util.EnumSet.of(
+            OrderStatus.PENDING, OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED);
     /** A refund is certainly owed (money was collected for an order that will not be fulfilled). */
     private static final BigDecimal REFUND_REQUIRED_CONFIDENCE = BigDecimal.ONE;
 
@@ -627,23 +628,22 @@ public class OrderServiceImpl implements OrderService {
             throw new InvalidOrderStatusException("Cannot cancel an order that has already been delivered or completed.");
         }
 
-        if (!isStaff && (order.getStatus() == OrderStatus.PRINTING || order.getStatus() == OrderStatus.READY)) {
-            // Customer requested cancellation after production started: enqueue exception for manual review
-            manualReviewService.enqueueReview(
-                    com.memento3d.operations.reviewqueue.domain.model.ReviewType.REFUND,
-                    com.memento3d.operations.reviewqueue.domain.model.ReviewPriority.HIGH,
-                    order.getId(),
-                    order.getOrderCode(),
-                    userId,
-                    CANCEL_DURING_PRODUCTION_REFUND_RATIO,
-                    "CUSTOMER_CANCELLED_DURING_PRODUCTION",
-                    "Khách hàng yêu cầu hủy đơn khi máy in đã bắt đầu sản xuất. Quản lý cần kiểm tra hao phí vật tư để quyết toán.",
-                    "CALCULATE_SCRAP_AND_PARTIAL_REFUND"
-            );
+        if (order.getStatus() == OrderStatus.CANCELLED) {
+            log.info("Order {} is already cancelled; ignoring repeated cancel request", orderId);
+            return;
+        }
+
+        if (!isStaff && !CUSTOMER_CANCELLABLE_STATUSES.contains(order.getStatus())) {
+            // A customer may only cancel before production starts. PRINTING/READY used to enqueue a manual review and
+            // then throw in the same transaction (so the review was rolled back and never saved); until the business
+            // decides whether such requests need a manual review (open question 3) they are simply refused.
+            boolean inProduction = order.getStatus() == OrderStatus.PRINTING || order.getStatus() == OrderStatus.READY;
             throw new com.memento3d.shared.exception.BusinessException(
                     org.springframework.http.HttpStatus.BAD_REQUEST,
-                    "ORDER_IN_PRODUCTION",
-                    "Đơn hàng đang trong quá trình chế tác in 3D. Yêu cầu hủy đã được chuyển tới Quản lý để xem xét.");
+                    inProduction ? "ORDER_IN_PRODUCTION" : "ORDER_NOT_CANCELLABLE",
+                    inProduction
+                            ? "Đơn hàng đang trong quá trình chế tác in 3D nên không thể hủy. Vui lòng liên hệ cửa hàng để được hỗ trợ."
+                            : "Đơn hàng đang ở trạng thái " + order.getStatus() + " nên không thể hủy. Vui lòng liên hệ cửa hàng để được hỗ trợ.");
         }
 
         order.cancel();
