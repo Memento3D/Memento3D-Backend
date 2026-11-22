@@ -240,19 +240,18 @@ class OrderPaymentLifecycleCharacterizationTest {
     }
 
     @Test
-    @DisplayName("CURRENT: cart checkout with a quoteId consumes the quote although the cart price ignores it")
-    void cartCheckoutConsumesQuoteButIgnoresIt() {
+    @DisplayName("cart checkout ignores a supplied quoteId: the quote is NOT consumed and the catalog price is used")
+    void cartCheckoutDoesNotConsumeQuote() {
         UUID quoteId = UUID.randomUUID();
-        PriceQuote quote = PriceQuote.builder().id(quoteId).userId(userId).totalAmount(new BigDecimal("2030000")).build();
-        when(pricingEngineService.validateAndLockQuote(eq(quoteId), any(), eq(userId))).thenReturn(quote);
         Cart cart = Cart.builder().id(UUID.randomUUID()).customerId(userId).items(new ArrayList<>()).build();
         cart.getItems().add(CartItem.builder().id(UUID.randomUUID()).cart(cart).product(product("1000000")).quantity(2).build());
         when(cartRepository.findWithItemsByCustomerId(userId)).thenReturn(Optional.of(cart));
 
         OrderResponse response = orderService.createOrder(CreateOrderRequest.builder().quoteId(quoteId).build(), userId);
 
-        assertEquals(0, new BigDecimal("2000000").compareTo(response.getTotalPrice()), "cart total ignores quote/shipping");
-        verify(pricingEngineService).validateAndLockQuote(eq(quoteId), any(), eq(userId));
+        // Known difference (open question 5): a quote adds a 30,000 VND shipping line, the cart flow charges no shipping.
+        assertEquals(0, new BigDecimal("2000000").compareTo(response.getTotalPrice()), "cart total = catalog price x quantity");
+        verify(pricingEngineService, never()).validateAndLockQuote(any(), any(), any());
         assertTrue(cart.getItems().isEmpty());
     }
 }
