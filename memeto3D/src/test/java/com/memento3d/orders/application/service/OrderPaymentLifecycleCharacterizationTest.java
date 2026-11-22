@@ -261,6 +261,63 @@ class OrderPaymentLifecycleCharacterizationTest {
         verify(applicationEventPublisher, never()).publishEvent(any(OrderCancelledEvent.class));
     }
 
+    // ------------------------------------------------------------ delivery detail changes
+
+    private com.memento3d.orders.api.request.UpdateOrderRequest newAddress() {
+        return com.memento3d.orders.api.request.UpdateOrderRequest.builder().shippingAddress("1 New Street").build();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PENDING", "PENDING_PAYMENT", "CONFIRMED"})
+    @DisplayName("a customer can change the delivery address before production starts")
+    void customerCanChangeAddressBeforeProduction(OrderStatus status) {
+        Order order = order(status, PaymentStatus.PAID);
+        found(order);
+
+        orderService.updateOrder(order.getId(), newAddress(), userId, Role.ROLE_USER);
+
+        assertEquals("1 New Street", order.getShippingAddress());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"PROCESSING", "PRINTING", "READY", "SHIPPED", "DELIVERED", "COMPLETED", "CANCELLED"})
+    @DisplayName("a customer cannot change the delivery address once production started or the order shipped")
+    void customerCannotChangeAddressLater(OrderStatus status) {
+        Order order = order(status, PaymentStatus.PAID);
+        order.setShippingAddress("Old Street");
+        found(order);
+
+        var ex = org.junit.jupiter.api.Assertions.assertThrows(com.memento3d.shared.exception.BusinessException.class,
+                () -> orderService.updateOrder(order.getId(), newAddress(), userId, Role.ROLE_USER));
+
+        assertEquals("ORDER_NOT_EDITABLE", ex.getErrorCode());
+        assertEquals("Old Street", order.getShippingAddress());
+        verify(orderRepository, never()).save(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("staff can still correct the delivery address of a shipping order")
+    void staffCanChangeAddressAnytime() {
+        Order order = order(OrderStatus.SHIPPED, PaymentStatus.PAID);
+        found(order);
+
+        orderService.updateOrder(order.getId(), newAddress(), UUID.randomUUID(), Role.ROLE_MANAGER);
+
+        assertEquals("1 New Street", order.getShippingAddress());
+    }
+
+    @Test
+    @DisplayName("an update that changes no delivery detail is not blocked by the order status")
+    void emptyUpdateIsNotBlocked() {
+        Order order = order(OrderStatus.SHIPPED, PaymentStatus.PAID);
+        found(order);
+
+        orderService.updateOrder(order.getId(),
+                com.memento3d.orders.api.request.UpdateOrderRequest.builder().shippingAddress("  ").build(), userId, Role.ROLE_USER);
+
+        verify(orderRepository).save(order);
+    }
+
     // ----------------------------------------------------------- open payment attempts
 
     private com.memento3d.payment.domain.model.PaymentTransaction pendingTx(Order order) {

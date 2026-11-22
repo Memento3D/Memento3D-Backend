@@ -58,8 +58,8 @@ public class OrderServiceImpl implements OrderService {
     private static final String DEFAULT_CURRENCY = "VND";
     private static final String FULFILLMENT_TYPE_PHYSICAL = "PHYSICAL";
     private static final String PAYMENT_TYPE_FULL = "FULL_PAYMENT";
-    /** Order statuses in which a customer may cancel by themselves (production has not started). */
-    private static final java.util.Set<OrderStatus> CUSTOMER_CANCELLABLE_STATUSES = java.util.EnumSet.of(
+    /** Order statuses in which a customer may cancel or change delivery details by themselves (production has not started). */
+    private static final java.util.Set<OrderStatus> CUSTOMER_MODIFIABLE_STATUSES = java.util.EnumSet.of(
             OrderStatus.PENDING, OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED);
     /** A refund is certainly owed (money was collected for an order that will not be fulfilled). */
     private static final BigDecimal REFUND_REQUIRED_CONFIDENCE = BigDecimal.ONE;
@@ -577,6 +577,18 @@ public class OrderServiceImpl implements OrderService {
             throw new OrderAccessDeniedException("You are not authorized to update this order");
         }
 
+        // The controller only checks that the caller is authenticated, so the rule lives here: a customer may change
+        // recipient/address/phone only before production starts (an order that is shipping must not be redirected).
+        boolean changesDeliveryDetails = hasText(request.getRecipientName())
+                || hasText(request.getShippingAddress())
+                || hasText(request.getPhone());
+        if (!isStaff && changesDeliveryDetails && !CUSTOMER_MODIFIABLE_STATUSES.contains(order.getStatus())) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "ORDER_NOT_EDITABLE",
+                    "Đơn hàng đang ở trạng thái " + order.getStatus() + " nên không thể thay đổi thông tin giao hàng. Vui lòng liên hệ cửa hàng.");
+        }
+
         if (request.getRecipientName() != null && !request.getRecipientName().isBlank()) {
             order.setRecipientName(request.getRecipientName());
         }
@@ -635,7 +647,7 @@ public class OrderServiceImpl implements OrderService {
             return;
         }
 
-        if (!isStaff && !CUSTOMER_CANCELLABLE_STATUSES.contains(order.getStatus())) {
+        if (!isStaff && !CUSTOMER_MODIFIABLE_STATUSES.contains(order.getStatus())) {
             // A customer may only cancel before production starts. PRINTING/READY used to enqueue a manual review and
             // then throw in the same transaction (so the review was rolled back and never saved); until the business
             // decides whether such requests need a manual review (open question 3) they are simply refused.
@@ -676,6 +688,10 @@ public class OrderServiceImpl implements OrderService {
      * payable; a gateway callback that still arrives is handled by {@link #updateOrderStatusPaid} (a payment for a
      * closed order is queued for refund, never silently accepted).
      */
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
     private void cancelOpenPaymentTransactions(UUID orderId, String reason) {
         for (PaymentTransaction tx : paymentTransactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)) {
             tx.markCancelled(reason);
