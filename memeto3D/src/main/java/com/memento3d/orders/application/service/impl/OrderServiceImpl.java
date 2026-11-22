@@ -506,17 +506,7 @@ public class OrderServiceImpl implements OrderService {
         Order saved = orderRepository.save(order);
         log.info("Manager ID={} updated order ID={} status to {}", managerId, orderId, nextStatus);
 
-        outboxPublisher.publish(
-                "ORDER",
-                saved.getId().toString(),
-                "ORDER_STATUS_CHANGED",
-                java.util.Map.of(
-                        "orderId", saved.getId(),
-                        "userId", saved.getUserId() != null ? saved.getUserId() : (order.getUserId() != null ? order.getUserId() : UUID.fromString("00000000-0000-0000-0000-000000000000")),
-                        "status", saved.getStatus().name(),
-                        "paymentStatus", saved.getPaymentStatus() != null ? saved.getPaymentStatus().name() : "PENDING"
-                )
-        );
+        publishOrderStatusChanged(saved, "PENDING");
 
         if (nextStatus == OrderStatus.CONFIRMED) {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(saved.getId()));
@@ -578,17 +568,7 @@ public class OrderServiceImpl implements OrderService {
         Order updated = orderRepository.save(order);
         log.info("Order {} updated successfully", orderId);
 
-        outboxPublisher.publish(
-                "ORDER",
-                updated.getId().toString(),
-                "ORDER_STATUS_CHANGED",
-                java.util.Map.of(
-                        "orderId", updated.getId(),
-                        "userId", updated.getUserId() != null ? updated.getUserId() : (order.getUserId() != null ? order.getUserId() : UUID.fromString("00000000-0000-0000-0000-000000000000")),
-                        "status", updated.getStatus().name(),
-                        "paymentStatus", updated.getPaymentStatus() != null ? updated.getPaymentStatus().name() : "PENDING"
-                )
-        );
+        publishOrderStatusChanged(updated, "PENDING");
 
         if (request.getStatus() == OrderStatus.CONFIRMED) {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(updated.getId()));
@@ -637,15 +617,28 @@ public class OrderServiceImpl implements OrderService {
         Order saved = orderRepository.save(order);
         log.info("Order {} cancelled by user {} (role: {})", orderId, userId, userRole);
 
+        publishOrderStatusChanged(saved, "CANCELLED");
+    }
+
+    /**
+     * Publishes the ORDER_STATUS_CHANGED outbox event. {@code fallbackPaymentStatus} is reported when the order has
+     * no payment status yet. An order without a user is a data error and fails loudly instead of being attributed
+     * to a made-up user id.
+     */
+    private void publishOrderStatusChanged(Order order, String fallbackPaymentStatus) {
+        if (order.getUserId() == null) {
+            throw new IllegalStateException(
+                    "Cannot publish ORDER_STATUS_CHANGED for order " + order.getId() + ": order has no user");
+        }
         outboxPublisher.publish(
                 "ORDER",
-                saved.getId().toString(),
+                order.getId().toString(),
                 "ORDER_STATUS_CHANGED",
                 java.util.Map.of(
-                        "orderId", saved.getId(),
-                        "userId", saved.getUserId(),
-                        "status", saved.getStatus().name(),
-                        "paymentStatus", saved.getPaymentStatus() != null ? saved.getPaymentStatus().name() : "CANCELLED"
+                        "orderId", order.getId(),
+                        "userId", order.getUserId(),
+                        "status", order.getStatus().name(),
+                        "paymentStatus", order.getPaymentStatus() != null ? order.getPaymentStatus().name() : fallbackPaymentStatus
                 )
         );
     }
