@@ -668,6 +668,33 @@ public class OrderServiceImpl implements OrderService {
         onOrderCancelled(saved, userId);
     }
 
+    @Override
+    @Transactional
+    public boolean cancelIfPaymentWindowExpired(UUID orderId, Instant createdBefore, Instant attemptGraceCutoff) {
+        Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+        if (order == null || order.getCreatedAt() == null || !order.getCreatedAt().isBefore(createdBefore)) {
+            return false;
+        }
+        // Only an order that is still waiting for payment: unpaid and payable. This deliberately excludes orders that
+        // are waiting for the workshop quote / customer acceptance, which are not "waiting for payment" yet.
+        if (!order.isEligibleForPayment()) {
+            return false;
+        }
+        boolean paymentInFlight = paymentTransactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING).stream()
+                .anyMatch(tx -> tx.getCreatedAt() != null && tx.getCreatedAt().isAfter(attemptGraceCutoff));
+        if (paymentInFlight) {
+            return false;
+        }
+
+        order.cancel();
+        Order saved = orderRepository.save(order);
+        log.info("Order {} cancelled automatically: still unpaid after its payment window (created {})",
+                saved.getOrderCode(), saved.getCreatedAt());
+        publishOrderStatusChanged(saved, "CANCELLED");
+        onOrderCancelled(saved, null);
+        return true;
+    }
+
     /**
      * Everything that must follow once an order has been cancelled, whoever cancelled it: money already collected
      * is queued for refund (the order is NOT marked REFUNDED until a person actually refunds it), and print jobs
