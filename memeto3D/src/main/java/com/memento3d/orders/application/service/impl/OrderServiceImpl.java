@@ -13,6 +13,7 @@ import com.memento3d.orders.application.service.OrderService;
 import com.memento3d.orders.domain.exception.InvalidOrderStatusException;
 import com.memento3d.orders.domain.exception.OrderAccessDeniedException;
 import com.memento3d.orders.domain.exception.OrderNotFoundException;
+import com.memento3d.orders.domain.model.FeasibilityStatus;
 import com.memento3d.orders.domain.model.Order;
 import com.memento3d.orders.domain.model.OrderItem;
 import com.memento3d.orders.domain.model.OrderStatus;
@@ -53,6 +54,14 @@ import java.util.*;
 @Slf4j
 public class OrderServiceImpl implements OrderService {
 
+    private static final String DEFAULT_CURRENCY = "VND";
+    private static final String FULFILLMENT_TYPE_PHYSICAL = "PHYSICAL";
+    private static final String PAYMENT_TYPE_FULL = "FULL_PAYMENT";
+    /** Smallest client-supplied price (VND) accepted for a bespoke scan order that has no server quote. */
+    private static final BigDecimal MIN_BESPOKE_PRICE_VND = BigDecimal.valueOf(50000);
+    /** Refund share proposed to the reviewer when a customer cancels an order already in production. */
+    private static final BigDecimal CANCEL_DURING_PRODUCTION_REFUND_RATIO = BigDecimal.valueOf(0.50);
+
     private final OrderRepository orderRepository;
     private final CartRepository cartRepository;
     private final ProductRepository productRepository;
@@ -85,7 +94,7 @@ public class OrderServiceImpl implements OrderService {
         }
         if(printDesignService.isCustom(orderId)) {
             printDesignService.requireReviewed(orderId);
-            if(!"ACCEPTED".equals(order.getFeasibilityStatus()) || order.getTotalPrice().signum()<=0)
+            if(!FeasibilityStatus.ACCEPTED.matches(order.getFeasibilityStatus()) || order.getTotalPrice().signum()<=0)
                 throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_QUOTE_ACCEPTANCE_REQUIRED","Accept the workshop quote before payment");
         }
         if (!order.isEligibleForPayment()) {
@@ -162,7 +171,7 @@ public class OrderServiceImpl implements OrderService {
                         "userId", order.getUserId(),
                         "totalPrice", order.getTotalPrice(),
                         "paymentMethod", order.getPaymentMethod() != null ? order.getPaymentMethod().name() : "UNKNOWN",
-                        "fulfillmentType", order.getFulfillmentType() != null ? order.getFulfillmentType() : "PHYSICAL"
+                        "fulfillmentType", order.getFulfillmentType() != null ? order.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL
                 )
         );
 
@@ -279,10 +288,10 @@ public class OrderServiceImpl implements OrderService {
                     .discountAmount(discountAmount)
                     .shippingFee(shippingFee)
                     .totalPrice(totalAmount)
-                    .currency(request.getCurrency() != null ? request.getCurrency() : "VND")
+                    .currency(request.getCurrency() != null ? request.getCurrency() : DEFAULT_CURRENCY)
                     .status(OrderStatus.PENDING)
-                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : "PHYSICAL")
-                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : "FULL_PAYMENT")
+                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL)
+                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : PAYMENT_TYPE_FULL)
                     .idempotencyKey(request.getIdempotencyKey())
                     .paymentMethod(request.getPaymentMethod())
                     .paymentStatus(PaymentStatus.PENDING)
@@ -308,7 +317,7 @@ public class OrderServiceImpl implements OrderService {
             // Bespoke Scan 3D Order: Price must be server-authoritative
             BigDecimal finalBespokePrice = serverVerifiedPrice;
             if (finalBespokePrice == null) {
-                if (request.getTotalPrice() == null || request.getTotalPrice().compareTo(BigDecimal.valueOf(50000)) < 0) {
+                if (request.getTotalPrice() == null || request.getTotalPrice().compareTo(MIN_BESPOKE_PRICE_VND) < 0) {
                     throw new com.memento3d.shared.exception.BusinessException(
                             org.springframework.http.HttpStatus.BAD_REQUEST,
                             "PRICE_TAMPERING_DETECTED",
@@ -325,10 +334,10 @@ public class OrderServiceImpl implements OrderService {
                     .discountAmount(BigDecimal.ZERO)
                     .shippingFee(BigDecimal.ZERO)
                     .totalPrice(finalBespokePrice)
-                    .currency(request.getCurrency() != null ? request.getCurrency() : "VND")
+                    .currency(request.getCurrency() != null ? request.getCurrency() : DEFAULT_CURRENCY)
                     .status(OrderStatus.PENDING)
-                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : "PHYSICAL")
-                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : "FULL_PAYMENT")
+                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL)
+                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : PAYMENT_TYPE_FULL)
                     .idempotencyKey(request.getIdempotencyKey())
                     .paymentMethod(request.getPaymentMethod())
                     .paymentStatus(PaymentStatus.PENDING)
@@ -390,8 +399,8 @@ public class OrderServiceImpl implements OrderService {
         var snapshot=modelCustomizationService.freeze(request.getModelOutputId(),request.getFitResultId(),request.getCustomizationRevision(),userId);
         if(request.getScanId()!=null&&!request.getScanId().equals(snapshot.scanId()))throw new OrderAccessDeniedException("Model and scan do not match");
         var order=Order.builder().orderCode(code).userId(userId).scanId(snapshot.scanId()).subtotal(BigDecimal.ZERO)
-            .totalPrice(BigDecimal.ZERO).currency("VND").status(OrderStatus.PENDING).feasibilityStatus("PENDING_REVIEW")
-            .fulfillmentType("PHYSICAL").paymentType("FULL_PAYMENT").idempotencyKey(request.getIdempotencyKey())
+            .totalPrice(BigDecimal.ZERO).currency(DEFAULT_CURRENCY).status(OrderStatus.PENDING).feasibilityStatus(FeasibilityStatus.PENDING_REVIEW.name())
+            .fulfillmentType(FULFILLMENT_TYPE_PHYSICAL).paymentType(PAYMENT_TYPE_FULL).idempotencyKey(request.getIdempotencyKey())
             .paymentStatus(PaymentStatus.PENDING).recipientName(request.getRecipientName()).shippingAddress(request.getShippingAddress())
             .phone(request.getPhone()).note(request.getNote()).build();
         var summary=Map.of("kind","CUSTOM_PRINT_V1","modelOutputId",snapshot.modelOutputId(),"fitResultId",snapshot.fitResultId(),
@@ -602,7 +611,7 @@ public class OrderServiceImpl implements OrderService {
                     order.getId(),
                     order.getOrderCode(),
                     userId,
-                    BigDecimal.valueOf(0.50),
+                    CANCEL_DURING_PRODUCTION_REFUND_RATIO,
                     "CUSTOMER_CANCELLED_DURING_PRODUCTION",
                     "Khách hàng yêu cầu hủy đơn khi máy in đã bắt đầu sản xuất. Quản lý cần kiểm tra hao phí vật tư để quyết toán.",
                     "CALCULATE_SCRAP_AND_PARTIAL_REFUND"
@@ -677,12 +686,12 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = getOrderById(orderId);
 
-        String decision = request.getEffectiveDecision() != null ? request.getEffectiveDecision().trim().toUpperCase() : "FEASIBLE";
+        String decision = request.getEffectiveDecision() != null ? request.getEffectiveDecision().trim().toUpperCase() : FeasibilityStatus.FEASIBLE.name();
         if(printDesignService.isCustom(orderId)&&request.getRevisionGlbUrl()!=null&&!request.getRevisionGlbUrl().isBlank())
             throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_SNAPSHOT_IMMUTABLE","A custom order cannot replace its frozen file; revise the personal design and submit a new order");
         BigDecimal finalPrice = request.getEffectiveFinalPrice();
 
-        if("FEASIBLE".equals(decision)&&printDesignService.isCustom(orderId)) {
+        if(FeasibilityStatus.FEASIBLE.matches(decision)&&printDesignService.isCustom(orderId)) {
             printDesignService.requireReviewed(orderId);
             if(finalPrice==null || finalPrice.signum()<=0)throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_PRICE_REQUIRED","Provide a positive workshop quote");
         }
@@ -709,8 +718,8 @@ public class OrderServiceImpl implements OrderService {
             order.setRevisionGlbUrl(request.getRevisionGlbUrl().trim());
         }
 
-        if ("FEASIBLE".equals(decision)) {
-            order.setFeasibilityStatus("FEASIBLE");
+        if (FeasibilityStatus.FEASIBLE.matches(decision)) {
+            order.setFeasibilityStatus(FeasibilityStatus.FEASIBLE.name());
             if (finalPrice != null && finalPrice.compareTo(BigDecimal.ZERO) > 0) {
                 BigDecimal discount = order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO;
                 BigDecimal shipping = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
@@ -721,11 +730,11 @@ public class OrderServiceImpl implements OrderService {
                 }
             }
             log.info("Order ID={} approved as FEASIBLE by manager ID={}", orderId, managerId);
-        } else if ("REVISION_REQUESTED".equals(decision)) {
-            order.setFeasibilityStatus("REVISION_REQUESTED");
+        } else if (FeasibilityStatus.REVISION_REQUESTED.matches(decision)) {
+            order.setFeasibilityStatus(FeasibilityStatus.REVISION_REQUESTED.name());
             log.info("Order ID={} marked as REVISION_REQUESTED by manager ID={}", orderId, managerId);
-        } else if ("REJECTED".equals(decision)) {
-            order.setFeasibilityStatus("REJECTED");
+        } else if (FeasibilityStatus.REJECTED.matches(decision)) {
+            order.setFeasibilityStatus(FeasibilityStatus.REJECTED.name());
             order.setStatus(OrderStatus.CANCELLED);
             log.info("Order ID={} marked as REJECTED (CANCELLED) by manager ID={}", orderId, managerId);
         } else {
@@ -760,7 +769,7 @@ public class OrderServiceImpl implements OrderService {
             throw new OrderAccessDeniedException("Bạn không có quyền thao tác trên đơn hàng của người dùng khác");
         }
 
-        if (!"FEASIBLE".equalsIgnoreCase(order.getFeasibilityStatus()) && !"REVISION_REQUESTED".equalsIgnoreCase(order.getFeasibilityStatus())) {
+        if (!FeasibilityStatus.FEASIBLE.matchesIgnoreCase(order.getFeasibilityStatus()) && !FeasibilityStatus.REVISION_REQUESTED.matchesIgnoreCase(order.getFeasibilityStatus())) {
             throw new com.memento3d.shared.exception.BusinessException(
                     org.springframework.http.HttpStatus.BAD_REQUEST,
                     "ORDER_NOT_AWAITING_APPROVAL",
@@ -768,7 +777,7 @@ public class OrderServiceImpl implements OrderService {
         }
 
         order.setCustomerAcceptedAt(Instant.now());
-        order.setFeasibilityStatus("ACCEPTED");
+        order.setFeasibilityStatus(FeasibilityStatus.ACCEPTED.name());
         Order saved = orderRepository.save(order);
         log.info("Customer ID={} accepted workshop quotation/revision for order ID={}", customerId, orderId);
 
@@ -794,7 +803,7 @@ public class OrderServiceImpl implements OrderService {
     private void requireCustomProductionTransition(Order order,OrderStatus next) {
         if(printDesignService.isCustom(order.getId())&&List.of(OrderStatus.CONFIRMED,OrderStatus.PROCESSING,OrderStatus.PRINTING,OrderStatus.READY).contains(next)) {
             printDesignService.requireReviewed(order.getId());
-            if(!"ACCEPTED".equals(order.getFeasibilityStatus()) || !(order.getPaymentStatus()==PaymentStatus.PAID||order.getPaymentStatus()==PaymentStatus.SUCCESS))
+            if(!FeasibilityStatus.ACCEPTED.matches(order.getFeasibilityStatus()) || !(order.getPaymentStatus()==PaymentStatus.PAID||order.getPaymentStatus()==PaymentStatus.SUCCESS))
                 throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_ORDER_NOT_PAID","Accept and pay the workshop quote before production");
         }
     }
