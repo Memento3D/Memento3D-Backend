@@ -1,6 +1,7 @@
 package com.memento3d.scans.application.service;
 
 import com.memento3d.assets.application.validator.FileSecurityValidator;
+import com.memento3d.assets.domain.exception.StorageQuotaExceededException;
 import com.memento3d.assets.infrastructure.storage.CloudinaryStorageService;
 import com.memento3d.identity.domain.model.Role;
 import com.memento3d.identity.domain.model.User;
@@ -15,34 +16,42 @@ import com.memento3d.scans.infrastructure.persistence.repository.ScanImageReposi
 import com.memento3d.scans.infrastructure.persistence.repository.ScanRepository;
 import com.memento3d.scans.infrastructure.persistence.repository.ScanVideoRepository;
 import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
- * Characterization tests for the quota / counter bookkeeping of {@link ScanServiceImpl}.
- * They pin the behaviour that the code-smell refactor must preserve, and make the
- * intentionally-fixed behaviour explicit.
+ * Tests for the quota / storage bookkeeping of {@link ScanServiceImpl}: quota is accounted against the scan owner,
+ * reserved atomically, and Cloudinary assets are neither orphaned on failure nor destroyed before commit.
  */
 @ExtendWith(MockitoExtension.class)
 class ScanQuotaCharacterizationTest {
@@ -62,93 +71,172 @@ class ScanQuotaCharacterizationTest {
     @InjectMocks private ScanServiceImpl scanService;
 
     private UUID ownerId;
-    private UUID adminId;
+    private UUID actorId;
     private User owner;
-    private User admin;
     private Scan scan;
 
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(scanService, "entityManager", entityManager);
         ownerId = UUID.randomUUID();
-        adminId = UUID.randomUUID();
+        actorId = UUID.randomUUID();
         owner = User.builder().id(ownerId).email("owner@example.com").role(Role.ROLE_USER)
                 .storageUsedBytes(5_000L).storageQuotaBytes(1_000_000L).build();
-        admin = User.builder().id(adminId).email("admin@example.com").role(Role.ROLE_ADMIN)
-                .storageUsedBytes(7_000L).storageQuotaBytes(1_000_000L).build();
         scan = Scan.builder().id(UUID.randomUUID()).user(owner).name("scan")
                 .status(ScanStatus.draft).fileCount(0).totalSizeBytes(0L).build();
+    }
+
+    @AfterEach
+    void clearTransactionSynchronization() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     // ---------------------------------------------------------------- addImageToScan
 
     @Test
-    @DisplayName("addImageToScan: owner upload increases owner's storageUsed by the file size")
-    void addImageByOwnerIncreasesOwnerQuota() throws Exception {
+    @DisplayName("addImageToScan: reserves the file size on the scan OWNER's quota atomically and updates counters")
+    void addImageReservesOwnerQuota() throws Exception {
         stubSuccessfulUpload();
         when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
-        MockMultipartFile file = new MockMultipartFile("file", "a.jpg", "image/jpeg", new byte[2_000]);
+        when(userRepository.tryReserveStorage(ownerId, 2_000L)).thenReturn(1);
 
-        scanService.addImageToScan(scan.getId(), file, null, ownerId, Role.ROLE_USER);
+        scanService.addImageToScan(scan.getId(), jpeg(2_000), null, ownerId, Role.ROLE_USER);
 
-        assertEquals(7_000L, owner.getStorageUsedBytes());
+        verify(userRepository).tryReserveStorage(ownerId, 2_000L);
+        verify(entityManager).persist(any(ScanImage.class));
         assertEquals(1, scan.getFileCount());
         assertEquals(2_000L, scan.getTotalSizeBytes());
         assertEquals(ScanStatus.uploaded, scan.getStatus());
+        verify(cloudinaryStorageService, never()).deleteAsset(anyString(), anyString());
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"ROLE_ADMIN", "ROLE_OPERATOR"})
+    @DisplayName("addImageToScan: staff uploading to someone else's scan charges the owner, not the caller")
+    void addImageByStaffChargesOwner(Role staffRole) throws Exception {
+        stubSuccessfulUpload();
+        when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
+        when(userRepository.tryReserveStorage(ownerId, 2_000L)).thenReturn(1);
+
+        scanService.addImageToScan(scan.getId(), jpeg(2_000), null, actorId, staffRole);
+
+        verify(userRepository).tryReserveStorage(ownerId, 2_000L);
+        verify(userRepository, never()).tryReserveStorage(eq(actorId), anyLong());
     }
 
     @Test
-    @DisplayName("addImageToScan: quota exceeded -> StorageQuotaExceededException, nothing uploaded")
+    @DisplayName("addImageToScan: quota already exceeded -> rejected before anything is uploaded")
     void addImageQuotaExceededDoesNotUpload() throws Exception {
         owner.setStorageUsedBytes(999_500L);
         when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
-        MockMultipartFile file = new MockMultipartFile("file", "a.jpg", "image/jpeg", new byte[2_000]);
 
-        org.junit.jupiter.api.Assertions.assertThrows(
-                com.memento3d.assets.domain.exception.StorageQuotaExceededException.class,
-                () -> scanService.addImageToScan(scan.getId(), file, null, ownerId, Role.ROLE_USER));
+        assertThrows(StorageQuotaExceededException.class,
+                () -> scanService.addImageToScan(scan.getId(), jpeg(2_000), null, ownerId, Role.ROLE_USER));
 
         verify(cloudinaryStorageService, never()).uploadImage(any(), any(), any(), any());
-        assertEquals(999_500L, owner.getStorageUsedBytes());
+        verify(userRepository, never()).tryReserveStorage(any(), anyLong());
+    }
+
+    @Test
+    @DisplayName("addImageToScan: lost the atomic reservation race -> quota error and the uploaded asset is removed")
+    void addImageLosingReservationRaceRemovesUploadedAsset() throws Exception {
+        stubSuccessfulUpload();
+        when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
+        when(userRepository.tryReserveStorage(ownerId, 2_000L)).thenReturn(0);
+
+        assertThrows(StorageQuotaExceededException.class,
+                () -> scanService.addImageToScan(scan.getId(), jpeg(2_000), null, ownerId, Role.ROLE_USER));
+
+        verify(cloudinaryStorageService).deleteAsset("public-1", "image");
+        verify(entityManager, never()).persist(any());
+        assertEquals(0, scan.getFileCount());
+    }
+
+    @Test
+    @DisplayName("addImageToScan: failure after the upload (DB flush error) removes the orphaned Cloudinary asset")
+    void addImageDatabaseFailureRemovesUploadedAsset() throws Exception {
+        stubSuccessfulUpload();
+        when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
+        when(userRepository.tryReserveStorage(ownerId, 2_000L)).thenReturn(1);
+        doThrow(new IllegalStateException("flush failed")).when(entityManager).flush();
+
+        assertThrows(IllegalStateException.class,
+                () -> scanService.addImageToScan(scan.getId(), jpeg(2_000), null, ownerId, Role.ROLE_USER));
+
+        verify(cloudinaryStorageService).deleteAsset("public-1", "image");
     }
 
     // ------------------------------------------------------------ deleteImageFromScan
 
     @Test
-    @DisplayName("deleteImageFromScan: owner delete releases owner's quota and counters")
+    @DisplayName("deleteImageFromScan: releases the owner's quota and counters")
     void deleteImageByOwnerReleasesOwnerQuota() {
         ScanImage image = imageOfSize(1_500L);
         scan.setFileCount(1);
         scan.setTotalSizeBytes(1_500L);
-        when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
-        when(scanImageRepository.findById(image.getId())).thenReturn(Optional.of(image));
+        stubImageLookup(image);
 
         scanService.deleteImageFromScan(scan.getId(), image.getId(), ownerId, Role.ROLE_USER);
 
-        assertEquals(3_500L, owner.getStorageUsedBytes());
+        verify(userRepository).releaseStorage(ownerId, 1_500L);
         assertEquals(0, scan.getFileCount());
         assertEquals(0L, scan.getTotalSizeBytes());
     }
 
-    @Test
-    @DisplayName("deleteImageFromScan: admin deleting an owner's image releases the OWNER's quota, not the admin's")
-    void deleteImageByAdminReleasesOwnerQuota() {
+    @ParameterizedTest
+    @EnumSource(value = Role.class, names = {"ROLE_ADMIN", "ROLE_OPERATOR"})
+    @DisplayName("deleteImageFromScan: staff deleting an owner's image releases the OWNER's quota, not their own")
+    void deleteImageByStaffReleasesOwnerQuota(Role staffRole) {
         ScanImage image = imageOfSize(1_500L);
         scan.setFileCount(1);
         scan.setTotalSizeBytes(1_500L);
-        when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
-        when(scanImageRepository.findById(image.getId())).thenReturn(Optional.of(image));
+        stubImageLookup(image);
 
-        scanService.deleteImageFromScan(scan.getId(), image.getId(), adminId, Role.ROLE_ADMIN);
+        scanService.deleteImageFromScan(scan.getId(), image.getId(), actorId, staffRole);
 
-        assertEquals(3_500L, owner.getStorageUsedBytes(), "owner's quota must be released");
-        assertEquals(7_000L, admin.getStorageUsedBytes(), "admin's own quota must be untouched");
+        verify(userRepository).releaseStorage(ownerId, 1_500L);
+        verify(userRepository, never()).releaseStorage(eq(actorId), anyLong());
+    }
+
+    @Test
+    @DisplayName("deleteImageFromScan: Cloudinary asset is destroyed only after the transaction commits")
+    void deleteImageDestroysAssetAfterCommit() throws Exception {
+        ScanImage image = imageOfSize(1_500L);
+        scan.setFileCount(1);
+        scan.setTotalSizeBytes(1_500L);
+        stubImageLookup(image);
+        TransactionSynchronizationManager.initSynchronization();
+
+        scanService.deleteImageFromScan(scan.getId(), image.getId(), ownerId, Role.ROLE_USER);
+
+        verify(cloudinaryStorageService, never()).deleteAsset(anyString(), anyString());
+        List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+        assertEquals(1, synchronizations.size());
+        synchronizations.get(0).afterCommit();
+        verify(cloudinaryStorageService).deleteAsset("public-" + image.getId(), "image");
+    }
+
+    @Test
+    @DisplayName("deleteImageFromScan: a rolled-back transaction never destroys the Cloudinary asset")
+    void deleteImageRollbackKeepsAsset() throws Exception {
+        ScanImage image = imageOfSize(1_500L);
+        scan.setFileCount(1);
+        scan.setTotalSizeBytes(1_500L);
+        stubImageLookup(image);
+        TransactionSynchronizationManager.initSynchronization();
+
+        scanService.deleteImageFromScan(scan.getId(), image.getId(), ownerId, Role.ROLE_USER);
+        // transaction rolls back: afterCommit is never invoked
+
+        verify(cloudinaryStorageService, never()).deleteAsset(anyString(), anyString());
     }
 
     // -------------------------------------------------------------- deleteScanVideo
 
     @Test
-    @DisplayName("deleteScanVideo: tolerates a user whose storageUsedBytes is null")
+    @DisplayName("deleteScanVideo: tolerates a user whose storageUsedBytes is null and releases the owner's quota")
     void deleteVideoToleratesNullStorageUsed() {
         owner.setStorageUsedBytes(null);
         scan.setFileCount(1);
@@ -160,14 +248,24 @@ class ScanQuotaCharacterizationTest {
 
         scanService.deleteScanVideo(scan.getId(), ownerId, Role.ROLE_USER);
 
-        assertEquals(0L, owner.getStorageUsedBytes());
+        verify(userRepository).releaseStorage(ownerId, 4_000L);
         assertNotNull(video.getDeletedAt());
     }
 
     // ------------------------------------------------------------------- helpers
 
+    private MockMultipartFile jpeg(int size) {
+        return new MockMultipartFile("file", "a.jpg", "image/jpeg", new byte[size]);
+    }
+
     private ScanImage imageOfSize(long size) {
-        return ScanImage.builder().id(UUID.randomUUID()).scan(scan).fileSizeBytes(size).build();
+        UUID id = UUID.randomUUID();
+        return ScanImage.builder().id(id).scan(scan).fileSizeBytes(size).cloudinaryPublicId("public-" + id).build();
+    }
+
+    private void stubImageLookup(ScanImage image) {
+        when(scanRepository.findByIdAndDeletedAtIsNull(scan.getId())).thenReturn(Optional.of(scan));
+        when(scanImageRepository.findById(image.getId())).thenReturn(Optional.of(image));
     }
 
     private void stubSuccessfulUpload() throws Exception {

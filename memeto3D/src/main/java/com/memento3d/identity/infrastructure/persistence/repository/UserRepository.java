@@ -6,6 +6,7 @@ import com.memento3d.identity.domain.model.User;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -17,6 +18,23 @@ import java.util.UUID;
 @Repository
 public interface UserRepository extends JpaRepository<User, UUID> {
     Optional<User> findByEmail(String email);
+
+    /**
+     * Atomically reserves {@code bytes} of the user's storage quota. The quota check and the increment happen in a
+     * single UPDATE, so concurrent uploads cannot both pass a stale check or lose each other's increment.
+     *
+     * @return 1 if the bytes were reserved, 0 if it would exceed the quota (or the user does not exist)
+     */
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE User u SET u.storageUsedBytes = u.storageUsedBytes + :bytes "
+            + "WHERE u.id = :userId AND u.storageUsedBytes + :bytes <= u.storageQuotaBytes")
+    int tryReserveStorage(@Param("userId") UUID userId, @Param("bytes") long bytes);
+
+    /** Atomically releases {@code bytes} of storage, never going below zero. */
+    @Modifying(flushAutomatically = true)
+    @Query("UPDATE User u SET u.storageUsedBytes = CASE WHEN u.storageUsedBytes > :bytes THEN u.storageUsedBytes - :bytes ELSE 0 END "
+            + "WHERE u.id = :userId")
+    int releaseStorage(@Param("userId") UUID userId, @Param("bytes") long bytes);
     boolean existsByEmail(String email);
     Optional<User> findByProviderAndProviderId(AuthProvider provider, String providerId);
     Page<User> findByEmailContainingIgnoreCaseOrFullNameContainingIgnoreCase(String email, String fullName, Pageable pageable);
