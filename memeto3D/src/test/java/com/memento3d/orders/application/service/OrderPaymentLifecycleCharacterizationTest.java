@@ -1,0 +1,220 @@
+package com.memento3d.orders.application.service;
+
+import com.memento3d.cart.domain.model.Cart;
+import com.memento3d.cart.domain.model.CartItem;
+import com.memento3d.cart.infrastructure.persistence.repository.CartRepository;
+import com.memento3d.customization.application.service.PrintDesignService;
+import com.memento3d.entitlement.application.service.EntitlementService;
+import com.memento3d.identity.domain.model.Role;
+import com.memento3d.operations.reviewqueue.application.service.ManualReviewService;
+import com.memento3d.orders.api.request.CreateOrderRequest;
+import com.memento3d.orders.api.response.OrderResponse;
+import com.memento3d.orders.application.service.impl.OrderServiceImpl;
+import com.memento3d.orders.domain.model.Order;
+import com.memento3d.orders.domain.model.OrderStatus;
+import com.memento3d.orders.infrastructure.persistence.repository.OrderRepository;
+import com.memento3d.payment.domain.model.PaymentStatus;
+import com.memento3d.payment.infrastructure.persistence.repository.PaymentTransactionRepository;
+import com.memento3d.pricing.application.service.PricingEngineService;
+import com.memento3d.pricing.domain.model.PriceQuote;
+import com.memento3d.products.domain.model.Product;
+import com.memento3d.products.domain.model.ProductAvailability;
+import com.memento3d.shared.outbox.application.service.OutboxPublisherService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InjectMocks;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * Characterization of the order/payment lifecycle in {@link OrderServiceImpl}: what happens when an order is paid,
+ * cancelled, or paid-after-cancel. Tests marked CURRENT pin behaviour that the business-logic fixes deliberately
+ * change; they are updated in the corresponding fix commits.
+ */
+@ExtendWith(MockitoExtension.class)
+class OrderPaymentLifecycleCharacterizationTest {
+
+    @Mock private OrderRepository orderRepository;
+    @Mock private CartRepository cartRepository;
+    @Mock private PaymentTransactionRepository paymentTransactionRepository;
+    @Mock private PricingEngineService pricingEngineService;
+    @Mock private EntitlementService entitlementService;
+    @Mock private OutboxPublisherService outboxPublisher;
+    @Mock private ManualReviewService manualReviewService;
+    @Mock private ApplicationEventPublisher applicationEventPublisher;
+    @Mock private PrintDesignService printDesignService;
+
+    @InjectMocks private OrderServiceImpl orderService;
+
+    private UUID userId;
+
+    @BeforeEach
+    void setUp() {
+        userId = UUID.randomUUID();
+        lenient().when(orderRepository.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
+        lenient().when(printDesignService.isCustom(any())).thenReturn(false);
+    }
+
+    private Order order(OrderStatus status, PaymentStatus paymentStatus) {
+        return Order.builder().id(UUID.randomUUID()).userId(userId).orderCode("ORD-TEST-1")
+                .scanId(UUID.randomUUID()).totalPrice(new BigDecimal("100000")).currency("VND")
+                .status(status).paymentStatus(paymentStatus).items(new ArrayList<>()).build();
+    }
+
+    private void found(Order order) {
+        lenient().when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        lenient().when(orderRepository.findWithItemsById(order.getId())).thenReturn(Optional.of(order));
+    }
+
+    // ------------------------------------------------------------------ payment received
+
+    @Test
+    @DisplayName("payment received for a PENDING order: PAID + CONFIRMED, entitlements, PAYMENT_SUCCEEDED, confirmation event")
+    void paymentForPendingOrderConfirmsIt() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+
+        orderService.updateOrderStatusPaid(order.getId());
+
+        assertEquals(PaymentStatus.PAID, order.getPaymentStatus());
+        assertEquals(OrderStatus.CONFIRMED, order.getStatus());
+        verify(entitlementService, times(2)).grantEntitlement(any(), any(), any(), eq("SCAN"), any(), any());
+        verify(outboxPublisher).publish(eq("ORDER"), eq(order.getId().toString()), eq("PAYMENT_SUCCEEDED"), any());
+        verify(applicationEventPublisher).publishEvent(any(com.memento3d.orders.domain.event.OrderConfirmedEvent.class));
+    }
+
+    @Test
+    @DisplayName("payment notification repeated for an already-paid order is idempotent for the order itself")
+    void repeatedPaymentDoesNotReprocessOrder() {
+        Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PAID);
+        found(order);
+
+        orderService.updateOrderStatusPaid(order.getId());
+
+        verify(entitlementService, never()).grantEntitlement(any(), any(), any(), anyString(), any(), any());
+        verify(outboxPublisher, never()).publish(any(), any(), eq("PAYMENT_SUCCEEDED"), any());
+    }
+
+    @Test
+    @DisplayName("CURRENT: payment arriving for a CANCELLED order marks it PAID and grants entitlements (no refund)")
+    void latePaymentOnCancelledOrderIsAccepted() {
+        Order order = order(OrderStatus.CANCELLED, PaymentStatus.CANCELLED);
+        found(order);
+
+        orderService.updateOrderStatusPaid(order.getId());
+
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+        assertEquals(PaymentStatus.PAID, order.getPaymentStatus());
+        verify(entitlementService, times(2)).grantEntitlement(any(), any(), any(), eq("SCAN"), any(), any());
+        verify(outboxPublisher).publish(eq("ORDER"), eq(order.getId().toString()), eq("PAYMENT_SUCCEEDED"), any());
+        verify(manualReviewService, never()).enqueueReview(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    // ------------------------------------------------------------------------ cancelling
+
+    @Test
+    @DisplayName("customer cancels an unpaid PENDING order: CANCELLED and payment status CANCELLED")
+    void customerCancelsPendingOrder() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+
+        orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
+
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+        assertEquals(PaymentStatus.CANCELLED, order.getPaymentStatus());
+    }
+
+    @Test
+    @DisplayName("CURRENT: cancelling a paid order only flips the status - payment stays PAID, no refund is requested")
+    void cancellingPaidOrderDoesNotRequestRefund() {
+        Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PAID);
+        found(order);
+
+        orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
+
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+        assertEquals(PaymentStatus.PAID, order.getPaymentStatus());
+        verify(manualReviewService, never()).enqueueReview(any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("CURRENT: a customer can cancel an order that is already SHIPPED")
+    void customerCanCancelShippedOrder() {
+        Order order = order(OrderStatus.SHIPPED, PaymentStatus.PAID);
+        found(order);
+
+        orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
+
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+    }
+
+    // -------------------------------------------------------------------- staff transitions
+
+    @Test
+    @DisplayName("CURRENT: staff can move an unpaid PENDING order to CONFIRMED")
+    void staffCanConfirmUnpaidOrder() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+
+        OrderResponse response = orderService.updateOrderStatus(order.getId(), OrderStatus.CONFIRMED, UUID.randomUUID(), Role.ROLE_MANAGER);
+
+        assertEquals(OrderStatus.CONFIRMED, response.getStatus());
+    }
+
+    // ----------------------------------------------------------------------------- pricing
+
+    private Product product(String price) {
+        return Product.builder().id(UUID.randomUUID()).name("Keepsake").price(new BigDecimal(price))
+                .active(true).availability(ProductAvailability.AVAILABLE).build();
+    }
+
+    @Test
+    @DisplayName("scan order with a valid quote uses the server quote total and locks the quote")
+    void scanOrderWithQuoteUsesServerPrice() {
+        UUID quoteId = UUID.randomUUID();
+        PriceQuote quote = PriceQuote.builder().id(quoteId).userId(userId).totalAmount(new BigDecimal("2030000")).build();
+        when(pricingEngineService.validateAndLockQuote(eq(quoteId), any(), eq(userId))).thenReturn(quote);
+        when(cartRepository.findWithItemsByCustomerId(userId)).thenReturn(Optional.empty());
+
+        OrderResponse response = orderService.createOrder(CreateOrderRequest.builder()
+                .scanId(UUID.randomUUID()).quoteId(quoteId).totalPrice(new BigDecimal("2030000")).build(), userId);
+
+        assertEquals(0, new BigDecimal("2030000").compareTo(response.getTotalPrice()));
+    }
+
+    @Test
+    @DisplayName("CURRENT: cart checkout with a quoteId consumes the quote although the cart price ignores it")
+    void cartCheckoutConsumesQuoteButIgnoresIt() {
+        UUID quoteId = UUID.randomUUID();
+        PriceQuote quote = PriceQuote.builder().id(quoteId).userId(userId).totalAmount(new BigDecimal("2030000")).build();
+        when(pricingEngineService.validateAndLockQuote(eq(quoteId), any(), eq(userId))).thenReturn(quote);
+        Cart cart = Cart.builder().id(UUID.randomUUID()).customerId(userId).items(new ArrayList<>()).build();
+        cart.getItems().add(CartItem.builder().id(UUID.randomUUID()).cart(cart).product(product("1000000")).quantity(2).build());
+        when(cartRepository.findWithItemsByCustomerId(userId)).thenReturn(Optional.of(cart));
+
+        OrderResponse response = orderService.createOrder(CreateOrderRequest.builder().quoteId(quoteId).build(), userId);
+
+        assertEquals(0, new BigDecimal("2000000").compareTo(response.getTotalPrice()), "cart total ignores quote/shipping");
+        verify(pricingEngineService).validateAndLockQuote(eq(quoteId), any(), eq(userId));
+        assertTrue(cart.getItems().isEmpty());
+    }
+}
