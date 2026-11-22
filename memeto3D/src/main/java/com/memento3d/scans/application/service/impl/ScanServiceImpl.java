@@ -106,7 +106,7 @@ public class ScanServiceImpl implements ScanService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + userId));
 
-        long storageUsed = user.getStorageUsedBytes() != null ? user.getStorageUsedBytes() : 0L;
+        long storageUsed = user.storageUsedOrZero();
         long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
 
         // Check storage quota: users.storage_used_bytes < users.storage_quota_bytes
@@ -487,7 +487,7 @@ public class ScanServiceImpl implements ScanService {
         // 7. Quota check — must have room before accepting the bytes
         User user = userRepository.findById(currentUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
-        long storageUsed  = user.getStorageUsedBytes()  != null ? user.getStorageUsedBytes()  : 0L;
+        long storageUsed  = user.storageUsedOrZero();
         long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
         if (storageUsed + file.getSize() > storageQuota) {
             log.warn("Quota exceeded for user {}: used={}, quota={}, incoming={}",
@@ -661,7 +661,7 @@ public class ScanServiceImpl implements ScanService {
 //        User user = userRepository.findById(currentUserId)
 //                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
         User user = scan.getUser();
-        long storageUsed  = user.getStorageUsedBytes()  != null ? user.getStorageUsedBytes()  : 0L;
+        long storageUsed  = user.storageUsedOrZero();
         long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
         if (storageUsed + file.getSize() > storageQuota) {
             throw new StorageQuotaExceededException("Xoá scan cũ để tiếp tục");
@@ -796,8 +796,7 @@ public class ScanServiceImpl implements ScanService {
         // 9. Update user quota (release storage)
         User user = userRepository.findById(currentUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
-        long currentStorageUsed = user.getStorageUsedBytes() != null ? user.getStorageUsedBytes() : 0L;
-        user.setStorageUsedBytes(Math.max(0L, currentStorageUsed - imageSizeBytes));
+        user.setStorageUsedBytes(Math.max(0L, user.storageUsedOrZero() - imageSizeBytes));
         userRepository.saveAndFlush(user);
 
         log.info("Successfully deleted image {} from scan {}, freed {} bytes, new file_count: {}",
@@ -1022,7 +1021,7 @@ public class ScanServiceImpl implements ScanService {
 
         User user = scan.getUser();
         if (user != null) {
-            user.setStorageUsedBytes(Math.max(0, user.getStorageUsedBytes() - videoSize));
+            user.setStorageUsedBytes(Math.max(0L, user.storageUsedOrZero() - videoSize));
             userRepository.save(user);
         }
     }
