@@ -346,7 +346,8 @@ class OrderEmailNotificationTest {
                 null,
                 applicationEventPublisher,
                 null, mock(com.memento3d.customization.application.service.PrintDesignService.class),
-                new com.fasterxml.jackson.databind.ObjectMapper()
+                new com.fasterxml.jackson.databind.ObjectMapper(),
+                mock(com.memento3d.shared.application.service.AuditLogService.class)
         );
 
         // Transition from PRINTING -> READY (3D printing finished, but not delivered/completed yet)
@@ -380,7 +381,8 @@ class OrderEmailNotificationTest {
                 null,
                 applicationEventPublisher,
                 null, mock(com.memento3d.customization.application.service.PrintDesignService.class),
-                new com.fasterxml.jackson.databind.ObjectMapper()
+                new com.fasterxml.jackson.databind.ObjectMapper(),
+                mock(com.memento3d.shared.application.service.AuditLogService.class)
         );
 
         // Transition SHIPPED -> DELIVERED

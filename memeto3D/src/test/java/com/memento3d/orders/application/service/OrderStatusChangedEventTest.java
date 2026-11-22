@@ -39,6 +39,8 @@ class OrderStatusChangedEventTest {
     @Mock private PrintDesignService printDesignService;
     @Mock private com.memento3d.payment.infrastructure.persistence.repository.PaymentTransactionRepository paymentTransactionRepository;
 
+    @org.mockito.Mock private com.memento3d.shared.application.service.AuditLogService auditLogService;
+
     @InjectMocks private OrderServiceImpl orderService;
 
     private Order order(UUID userId, PaymentStatus paymentStatus) {

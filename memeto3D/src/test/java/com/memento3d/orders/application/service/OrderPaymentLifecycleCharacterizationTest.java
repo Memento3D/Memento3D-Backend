@@ -68,6 +68,8 @@ class OrderPaymentLifecycleCharacterizationTest {
     @Mock private ApplicationEventPublisher applicationEventPublisher;
     @Mock private PrintDesignService printDesignService;
 
+    @org.mockito.Mock private com.memento3d.shared.application.service.AuditLogService auditLogService;
+
     @InjectMocks private OrderServiceImpl orderService;
 
     private UUID userId;
@@ -350,6 +352,110 @@ class OrderPaymentLifecycleCharacterizationTest {
         when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
 
         assertTrue(orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF));
+    }
+
+    // ------------------------------------------------------------------------------ audit trail
+
+    @Test
+    @DisplayName("audit: a customer cancelling a paid order is recorded with the previous and new state")
+    void cancellationIsAudited() {
+        Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PAID);
+        found(order);
+
+        orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
+
+        verify(auditLogService).log(userId, "ORDER_CANCELLED", "Order", order.getId().toString(),
+                "{\"status\":\"CONFIRMED\",\"paymentStatus\":\"PAID\"}",
+                "{\"status\":\"CANCELLED\",\"paymentStatus\":\"PAID\"}");
+    }
+
+    @Test
+    @DisplayName("audit: a staff status change is recorded with the manager as actor")
+    void statusChangeIsAudited() {
+        Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PAID);
+        found(order);
+        UUID managerId = UUID.randomUUID();
+
+        orderService.updateOrderStatus(order.getId(), OrderStatus.PROCESSING, managerId, Role.ROLE_MANAGER);
+
+        verify(auditLogService).log(managerId, "STATUS_CHANGED", "Order", order.getId().toString(),
+                "{\"status\":\"CONFIRMED\"}", "{\"status\":\"PROCESSING\"}");
+        verify(auditLogService, never()).log(any(), eq("ORDER_CANCELLED"), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("audit: staff cancelling through a status update is audited as ORDER_CANCELLED, not STATUS_CHANGED")
+    void staffCancellationViaStatusUpdateIsAuditedOnce() {
+        Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PENDING);
+        found(order);
+        UUID managerId = UUID.randomUUID();
+
+        orderService.updateOrderStatus(order.getId(), OrderStatus.CANCELLED, managerId, Role.ROLE_MANAGER);
+
+        verify(auditLogService).log(eq(managerId), eq("ORDER_CANCELLED"), eq("Order"), eq(order.getId().toString()), any(), any());
+        verify(auditLogService, never()).log(any(), eq("STATUS_CHANGED"), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("audit: a price change made by the workshop review is recorded with old and new total")
+    void priceChangeIsAudited() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING); // total 100,000
+        found(order);
+        UUID managerId = UUID.randomUUID();
+
+        orderService.reviewFeasibility(order.getId(), com.memento3d.orders.api.request.OrderFeasibilityReviewRequest.builder()
+                .decision("FEASIBLE").finalPrice(new BigDecimal("120000")).build(), managerId, Role.ROLE_MANAGER);
+
+        verify(auditLogService).log(eq(managerId), eq("PRICE_CHANGED"), eq("Order"), eq(order.getId().toString()),
+                eq("{\"totalPrice\":\"100000\"}"), eq("{\"totalPrice\":\"120000\"}"));
+    }
+
+    @Test
+    @DisplayName("audit: a review that keeps the price does not write a PRICE_CHANGED entry")
+    void unchangedPriceIsNotAudited() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+
+        orderService.reviewFeasibility(order.getId(), com.memento3d.orders.api.request.OrderFeasibilityReviewRequest.builder()
+                .decision("FEASIBLE").finalPrice(new BigDecimal("100000")).build(), UUID.randomUUID(), Role.ROLE_MANAGER);
+
+        verify(auditLogService, never()).log(any(), eq("PRICE_CHANGED"), any(), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("audit: rejecting an order in the workshop review is audited as a cancellation by the manager")
+    void feasibilityRejectionIsAudited() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+        UUID managerId = UUID.randomUUID();
+
+        orderService.reviewFeasibility(order.getId(), com.memento3d.orders.api.request.OrderFeasibilityReviewRequest.builder()
+                .decision("REJECTED").build(), managerId, Role.ROLE_MANAGER);
+
+        verify(auditLogService).log(eq(managerId), eq("ORDER_CANCELLED"), eq("Order"), eq(order.getId().toString()), any(), any());
+    }
+
+    @Test
+    @DisplayName("audit: automatic expiry is recorded as a system action (no actor)")
+    void automaticExpiryIsAuditedWithoutActor() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(30)));
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF);
+
+        verify(auditLogService).log(eq(null), eq("ORDER_CANCELLED"), eq("Order"), eq(order.getId().toString()), any(), any());
+    }
+
+    @Test
+    @DisplayName("audit: a refused operation leaves no audit entry")
+    void refusedOperationIsNotAudited() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+
+        org.junit.jupiter.api.Assertions.assertThrows(com.memento3d.shared.exception.BusinessException.class,
+                () -> orderService.updateOrderStatus(order.getId(), OrderStatus.CONFIRMED, UUID.randomUUID(), Role.ROLE_MANAGER));
+
+        verify(auditLogService, never()).log(any(), any(), any(), any(), any(), any());
     }
 
     // ------------------------------------------------------------ delivery detail changes

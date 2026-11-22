@@ -49,6 +49,8 @@ class OrderCreationCharacterizationTest {
     @Mock private PaymentTransactionRepository paymentTransactionRepository;
     @Mock private PricingEngineService pricingEngineService;
 
+    @org.mockito.Mock private com.memento3d.shared.application.service.AuditLogService auditLogService;
+
     @InjectMocks private OrderServiceImpl orderService;
 
     private UUID userId;

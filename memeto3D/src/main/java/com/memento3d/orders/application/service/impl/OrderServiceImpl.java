@@ -76,6 +76,7 @@ public class OrderServiceImpl implements OrderService {
     private final com.memento3d.customization.application.service.ModelCustomizationService modelCustomizationService;
     private final com.memento3d.customization.application.service.PrintDesignService printDesignService;
     private final ObjectMapper objectMapper;
+    private final com.memento3d.shared.application.service.AuditLogService auditLogService;
 
     private final SecureRandom random = new SecureRandom();
 
@@ -533,6 +534,7 @@ public class OrderServiceImpl implements OrderService {
         requireCustomProductionTransition(order,nextStatus);
         requirePaidBeforeConfirmation(order, nextStatus);
 
+        OrderStatus previousStatus = order.getStatus();
         order.setStatus(nextStatus);
         Order saved = orderRepository.save(order);
         log.info("Manager ID={} updated order ID={} status to {}", managerId, orderId, nextStatus);
@@ -543,8 +545,12 @@ public class OrderServiceImpl implements OrderService {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(saved.getId()));
         } else if (nextStatus == OrderStatus.DELIVERED || nextStatus == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(saved.getId()));
-        } else if (nextStatus == OrderStatus.CANCELLED) {
-            onOrderCancelled(saved, managerId);
+        }
+
+        if (nextStatus == OrderStatus.CANCELLED) {
+            onOrderCancelled(saved, managerId, previousStatus);
+        } else {
+            auditStatusChanged(saved, managerId, previousStatus);
         }
 
         return OrderResponse.fromEntity(saved);
@@ -599,6 +605,7 @@ public class OrderServiceImpl implements OrderService {
             order.setPhone(request.getPhone());
         }
 
+        OrderStatus previousStatus = order.getStatus();
         if (request.getStatus() != null) {
             if (!isStaff) {
                 throw new OrderAccessDeniedException("Only staff (Admin / Manager) can update order status directly");
@@ -620,8 +627,12 @@ public class OrderServiceImpl implements OrderService {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(updated.getId()));
         } else if (request.getStatus() == OrderStatus.DELIVERED || request.getStatus() == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(updated.getId()));
-        } else if (request.getStatus() == OrderStatus.CANCELLED) {
-            onOrderCancelled(updated, userId);
+        }
+
+        if (request.getStatus() == OrderStatus.CANCELLED) {
+            onOrderCancelled(updated, userId, previousStatus);
+        } else if (request.getStatus() != null) {
+            auditStatusChanged(updated, userId, previousStatus);
         }
 
         return OrderResponse.fromEntity(updated);
@@ -660,12 +671,13 @@ public class OrderServiceImpl implements OrderService {
                             : "Đơn hàng đang ở trạng thái " + order.getStatus() + " nên không thể hủy. Vui lòng liên hệ cửa hàng để được hỗ trợ.");
         }
 
+        OrderStatus previousStatus = order.getStatus();
         order.cancel();
         Order saved = orderRepository.save(order);
         log.info("Order {} cancelled by user {} (role: {})", orderId, userId, userRole);
 
         publishOrderStatusChanged(saved, "CANCELLED");
-        onOrderCancelled(saved, userId);
+        onOrderCancelled(saved, userId, previousStatus);
     }
 
     @Override
@@ -686,12 +698,13 @@ public class OrderServiceImpl implements OrderService {
             return false;
         }
 
+        OrderStatus previousStatus = order.getStatus();
         order.cancel();
         Order saved = orderRepository.save(order);
         log.info("Order {} cancelled automatically: still unpaid after its payment window (created {})",
                 saved.getOrderCode(), saved.getCreatedAt());
         publishOrderStatusChanged(saved, "CANCELLED");
-        onOrderCancelled(saved, null);
+        onOrderCancelled(saved, null, previousStatus);
         return true;
     }
 
@@ -700,7 +713,10 @@ public class OrderServiceImpl implements OrderService {
      * is queued for refund (the order is NOT marked REFUNDED until a person actually refunds it), and print jobs
      * that have not started are cancelled.
      */
-    private void onOrderCancelled(Order order, UUID actorId) {
+    private void onOrderCancelled(Order order, UUID actorId, OrderStatus previousStatus) {
+        audit(actorId, "ORDER_CANCELLED", order,
+                "{\"status\":\"" + previousStatus + "\",\"paymentStatus\":\"" + order.getPaymentStatus() + "\"}",
+                "{\"status\":\"" + order.getStatus() + "\",\"paymentStatus\":\"" + order.getPaymentStatus() + "\"}");
         cancelOpenPaymentTransactions(order.getId(), "Order cancelled");
         if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
             requestRefundReview(order, "ORDER_CANCELLED_AFTER_PAYMENT",
@@ -710,15 +726,26 @@ public class OrderServiceImpl implements OrderService {
         applicationEventPublisher.publishEvent(new OrderCancelledEvent(order.getId(), actorId));
     }
 
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private void auditStatusChanged(Order order, UUID actorId, OrderStatus previousStatus) {
+        audit(actorId, "STATUS_CHANGED", order,
+                "{\"status\":\"" + previousStatus + "\"}",
+                "{\"status\":\"" + order.getStatus() + "\"}");
+    }
+
+    /** Records who did what to an order. {@code actorId} is null for system actions (for example automatic expiry). */
+    private void audit(UUID actorId, String action, Order order, String beforeData, String afterData) {
+        auditLogService.log(actorId, action, "Order", order.getId().toString(), beforeData, afterData);
+    }
+
     /**
      * Cancels the order's open (PENDING) payment transactions. This only stops our side from treating them as
      * payable; a gateway callback that still arrives is handled by {@link #updateOrderStatusPaid} (a payment for a
      * closed order is queued for refund, never silently accepted).
      */
-    private static boolean hasText(String value) {
-        return value != null && !value.isBlank();
-    }
-
     private void cancelOpenPaymentTransactions(UUID orderId, String reason) {
         for (PaymentTransaction tx : paymentTransactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)) {
             tx.markCancelled(reason);
@@ -800,6 +827,7 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = getOrderById(orderId);
 
+        OrderStatus statusBeforeReview = order.getStatus();
         String decision = request.getEffectiveDecision() != null ? request.getEffectiveDecision().trim().toUpperCase() : FeasibilityStatus.FEASIBLE.name();
         if(printDesignService.isCustom(orderId)&&request.getRevisionGlbUrl()!=null&&!request.getRevisionGlbUrl().isBlank())
             throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_SNAPSHOT_IMMUTABLE","A custom order cannot replace its frozen file; revise the personal design and submit a new order");
@@ -847,6 +875,9 @@ public class OrderServiceImpl implements OrderService {
                 // amount and the order would be marked paid at the wrong price.
                 if (previousTotal == null || previousTotal.compareTo(order.getTotalPrice()) != 0) {
                     cancelOpenPaymentTransactions(orderId, "Order price changed from " + previousTotal + " to " + order.getTotalPrice());
+                    audit(managerId, "PRICE_CHANGED", order,
+                            "{\"totalPrice\":\"" + previousTotal + "\"}",
+                            "{\"totalPrice\":\"" + order.getTotalPrice() + "\"}");
                 }
             }
             log.info("Order ID={} approved as FEASIBLE by manager ID={}", orderId, managerId);
@@ -878,7 +909,7 @@ public class OrderServiceImpl implements OrderService {
         );
 
         if (saved.getStatus() == OrderStatus.CANCELLED) {
-            onOrderCancelled(saved, managerId);
+            onOrderCancelled(saved, managerId, statusBeforeReview);
         }
 
         return OrderResponse.fromEntity(saved, true);
