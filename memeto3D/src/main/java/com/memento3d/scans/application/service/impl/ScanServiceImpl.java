@@ -398,7 +398,7 @@ public class ScanServiceImpl implements ScanService {
         if (page < 1) throw new IllegalArgumentException("Page must be at least 1");
         if (limit < 1 || limit > 100) throw new IllegalArgumentException("Limit must be between 1 and 100");
 
-        Scan scan = scanRepository.findByIdForUpdate(scanId)
+        Scan scan = scanRepository.findByIdAndDeletedAtIsNull(scanId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Scan not found with ID: " + scanId
                 ));
