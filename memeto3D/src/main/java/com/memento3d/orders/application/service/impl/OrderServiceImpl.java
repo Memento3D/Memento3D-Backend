@@ -3,7 +3,6 @@ package com.memento3d.orders.application.service.impl;
 import com.memento3d.cart.domain.exception.CartEmptyException;
 import com.memento3d.cart.domain.model.Cart;
 import com.memento3d.cart.domain.model.CartItem;
-import com.memento3d.cart.infrastructure.persistence.repository.CartItemRepository;
 import com.memento3d.cart.infrastructure.persistence.repository.CartRepository;
 import com.memento3d.identity.domain.model.Role;
 import com.memento3d.orders.api.request.CreateOrderRequest;
@@ -17,7 +16,6 @@ import com.memento3d.orders.domain.exception.OrderNotFoundException;
 import com.memento3d.orders.domain.model.Order;
 import com.memento3d.orders.domain.model.OrderItem;
 import com.memento3d.orders.domain.model.OrderStatus;
-import com.memento3d.orders.infrastructure.persistence.repository.OrderItemRepository;
 import com.memento3d.orders.infrastructure.persistence.repository.OrderRepository;
 import com.memento3d.payment.domain.exception.PaymentAlreadyPaidException;
 import com.memento3d.payment.domain.model.PaymentMethod;
@@ -56,9 +54,7 @@ import java.util.*;
 public class OrderServiceImpl implements OrderService {
 
     private final OrderRepository orderRepository;
-    private final OrderItemRepository orderItemRepository;
     private final CartRepository cartRepository;
-    private final CartItemRepository cartItemRepository;
     private final ProductRepository productRepository;
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final com.memento3d.pricing.application.service.PricingEngineService pricingEngineService;
@@ -68,8 +64,8 @@ public class OrderServiceImpl implements OrderService {
     private final ApplicationEventPublisher applicationEventPublisher;
     private final com.memento3d.customization.application.service.ModelCustomizationService modelCustomizationService;
     private final com.memento3d.customization.application.service.PrintDesignService printDesignService;
+    private final ObjectMapper objectMapper;
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
 
     @Override
@@ -241,7 +237,7 @@ public class OrderServiceImpl implements OrderService {
                 Map<String, Object> custMap = null;
                 if (cartItem.getCustomizationData() != null && !cartItem.getCustomizationData().isBlank()) {
                     try {
-                        custMap = OBJECT_MAPPER.readValue(cartItem.getCustomizationData(), new TypeReference<Map<String, Object>>() {});
+                        custMap = objectMapper.readValue(cartItem.getCustomizationData(), new TypeReference<Map<String, Object>>() {});
                     } catch (Exception ignored) {}
                 }
 

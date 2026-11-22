@@ -20,7 +20,7 @@ class CustomPrintCheckoutTest {
     final CartRepository carts=mock(CartRepository.class);
     final ModelCustomizationService models=mock(ModelCustomizationService.class);
     final PrintDesignService designs=mock(PrintDesignService.class);
-    final OrderServiceImpl service=new OrderServiceImpl(orders,null,carts,null,null,mock(PaymentTransactionRepository.class),null,null,null,null,null,models,designs);
+    final OrderServiceImpl service=new OrderServiceImpl(orders,carts,null,mock(PaymentTransactionRepository.class),null,null,null,null,null,models,designs,new com.fasterxml.jackson.databind.ObjectMapper());
     final UUID user=UUID.randomUUID(),output=UUID.randomUUID(),fit=UUID.randomUUID(),scan=UUID.randomUUID();
     CreateOrderRequest request(){return CreateOrderRequest.builder().modelOutputId(output).fitResultId(fit).customizationRevision(3L)
         .requestedHeightCm(12).idempotencyKey("custom:"+UUID.randomUUID()).recipientName("Customer").phone("0901234567").shippingAddress("Test address").build();}
