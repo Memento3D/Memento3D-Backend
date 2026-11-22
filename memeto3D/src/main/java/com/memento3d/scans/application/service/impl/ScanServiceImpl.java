@@ -584,7 +584,7 @@ public class ScanServiceImpl implements ScanService {
             entityManager.persist(image);
             entityManager.flush();
 
-            // 15. Update scan counters and promote status to 'uploading' if still draft
+            // 15. Update scan counters and set the scan status to 'uploaded'
             // Upload Cloudinary và lưu ScanImage đã thành công.
             // uploaded chỉ thể hiện đã có input, không có nghĩa đã vượt qua QC.
             scan.setFileCount(scan.getFileCount() + 1);

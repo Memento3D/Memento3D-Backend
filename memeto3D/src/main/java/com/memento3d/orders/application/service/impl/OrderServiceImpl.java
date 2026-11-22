@@ -509,7 +509,7 @@ public class OrderServiceImpl implements OrderService {
         Order order = getOrderById(orderId);
         boolean isStaff = (role == Role.ROLE_ADMIN || role == Role.ROLE_MANAGER || role == Role.ROLE_OPERATOR);
         if (!isStaff) {
-            throw new OrderAccessDeniedException("Only Managers and Admins can update order status");
+            throw new OrderAccessDeniedException("Only staff (Admin, Manager or Operator) can update order status");
         }
 
         if (!order.canTransitionTo(nextStatus)) {
