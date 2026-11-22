@@ -75,10 +75,10 @@ public class ScanServiceImpl implements ScanService {
     private final ScanRepository scanRepository;
     private final UserRepository userRepository;
     private final ScanImageRepository scanImageRepository;
-    private final com.memento3d.scans.infrastructure.persistence.repository.ScanVideoRepository scanVideoRepository;
-    private final com.memento3d.quality.infrastructure.persistence.repository.QualityCheckRunRepository qualityCheckRunRepository;
+    private final ScanVideoRepository scanVideoRepository;
+    private final QualityCheckRunRepository qualityCheckRunRepository;
     private final CloudinaryStorageService cloudinaryStorageService;
-    private final com.memento3d.scans.application.service.ScanStatusCacheService scanStatusCacheService;
+    private final ScanStatusCacheService scanStatusCacheService;
     private final ScanAccessGuard scanAccessGuard;
     private final com.memento3d.assets.application.validator.FileSecurityValidator fileSecurityValidator;
 
@@ -694,7 +694,7 @@ public class ScanServiceImpl implements ScanService {
 
         enforceOwnership(scan, currentUserId, currentUserRole, scanId);
 
-        com.memento3d.scans.domain.model.ScanVideo video = scanVideoRepository.findFirstByScanIdAndDeletedAtIsNullOrderByCreatedAtDesc(scanId)
+        ScanVideo video = scanVideoRepository.findFirstByScanIdAndDeletedAtIsNullOrderByCreatedAtDesc(scanId)
                 .orElseThrow(() -> new ResourceNotFoundException("Video not found for scan ID: " + scanId));
 
         String resolution = null;
@@ -976,7 +976,7 @@ public class ScanServiceImpl implements ScanService {
             throw new ScanConflictException("Cannot delete video while scan is processing");
         }
 
-        com.memento3d.scans.domain.model.ScanVideo video = scanVideoRepository
+        ScanVideo video = scanVideoRepository
                 .findFirstByScanIdAndDeletedAtIsNullOrderByCreatedAtDesc(scanId)
                 .orElseThrow(() -> new ResourceNotFoundException("Video not found for scan ID: " + scanId));
 
