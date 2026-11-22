@@ -510,6 +510,38 @@ public class PrintJobServiceImpl implements PrintJobService {
         return PrintJobConsumptionResponse.fromEntity(consumption);
     }
 
+    /** Statuses in which no material has been issued and the machine has not started: safe to cancel automatically. */
+    private static final java.util.Set<PrintJobStatus> UNSTARTED_STATUSES = java.util.EnumSet.of(
+            PrintJobStatus.CREATED,
+            PrintJobStatus.PENDING_MODEL_PREPARATION,
+            PrintJobStatus.AWAITING_SLICING,
+            PrintJobStatus.READY_FOR_PRINTING,
+            PrintJobStatus.RESERVED);
+
+    @Override
+    @Transactional
+    public int cancelUnstartedJobsForOrder(UUID orderId, UUID actorId) {
+        int cancelled = 0;
+        for (PrintJob job : printJobRepository.findByOrderId(orderId)) {
+            PrintJobStatus status = job.getStatus();
+            if (!UNSTARTED_STATUSES.contains(status)) {
+                if (status != PrintJobStatus.CANCELLED && status != PrintJobStatus.COMPLETED && status != PrintJobStatus.FAILED) {
+                    log.warn("Order {} was cancelled but print job {} is already {}; it needs manual handling",
+                            orderId, job.getJobNumber(), status);
+                }
+                continue;
+            }
+            if (status == PrintJobStatus.RESERVED && reservationRepository.existsByPrintJobIdAndStatus(job.getId(), "ACTIVE")) {
+                releaseReservation(job.getId(), actorId);
+            }
+            job.setStatus(PrintJobStatus.CANCELLED);
+            printJobRepository.save(job);
+            publishPrintJobEvent(job, "PRINT_JOB_UPDATED", java.util.Map.of("action", "CANCELLED_BY_ORDER"));
+            cancelled++;
+        }
+        return cancelled;
+    }
+
     private void publishPrintJobEvent(PrintJob job, String eventType, java.util.Map<String, Object> extra) {
         if (job == null || job.getId() == null) {
             return;

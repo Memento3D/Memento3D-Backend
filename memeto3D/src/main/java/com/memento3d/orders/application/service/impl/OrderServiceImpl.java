@@ -28,6 +28,7 @@ import com.memento3d.products.domain.exception.ProductNotFoundException;
 import com.memento3d.products.domain.model.Product;
 import com.memento3d.products.infrastructure.persistence.repository.ProductRepository;
 import com.memento3d.orders.domain.event.OrderConfirmedEvent;
+import com.memento3d.orders.domain.event.OrderCancelledEvent;
 import com.memento3d.orders.domain.event.OrderCompletedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -61,6 +62,8 @@ public class OrderServiceImpl implements OrderService {
     private static final BigDecimal MIN_BESPOKE_PRICE_VND = BigDecimal.valueOf(50000);
     /** Refund share proposed to the reviewer when a customer cancels an order already in production. */
     private static final BigDecimal CANCEL_DURING_PRODUCTION_REFUND_RATIO = BigDecimal.valueOf(0.50);
+    /** A refund is certainly owed (money was collected for an order that will not be fulfilled). */
+    private static final BigDecimal REFUND_REQUIRED_CONFIDENCE = BigDecimal.ONE;
 
     private final OrderRepository orderRepository;
     private final CartRepository cartRepository;
@@ -527,6 +530,8 @@ public class OrderServiceImpl implements OrderService {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(saved.getId()));
         } else if (nextStatus == OrderStatus.DELIVERED || nextStatus == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(saved.getId()));
+        } else if (nextStatus == OrderStatus.CANCELLED) {
+            onOrderCancelled(saved, managerId);
         }
 
         return OrderResponse.fromEntity(saved);
@@ -589,6 +594,8 @@ public class OrderServiceImpl implements OrderService {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(updated.getId()));
         } else if (request.getStatus() == OrderStatus.DELIVERED || request.getStatus() == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(updated.getId()));
+        } else if (request.getStatus() == OrderStatus.CANCELLED) {
+            onOrderCancelled(updated, userId);
         }
 
         return OrderResponse.fromEntity(updated);
@@ -633,6 +640,37 @@ public class OrderServiceImpl implements OrderService {
         log.info("Order {} cancelled by user {} (role: {})", orderId, userId, userRole);
 
         publishOrderStatusChanged(saved, "CANCELLED");
+        onOrderCancelled(saved, userId);
+    }
+
+    /**
+     * Everything that must follow once an order has been cancelled, whoever cancelled it: money already collected
+     * is queued for refund (the order is NOT marked REFUNDED until a person actually refunds it), and print jobs
+     * that have not started are cancelled.
+     */
+    private void onOrderCancelled(Order order, UUID actorId) {
+        if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
+            requestRefundReview(order, "ORDER_CANCELLED_AFTER_PAYMENT",
+                    "Đơn hàng đã thanh toán nhưng bị hủy. Cần hoàn tiền cho khách hàng.",
+                    "REFUND_FULL");
+        }
+        applicationEventPublisher.publishEvent(new OrderCancelledEvent(order.getId(), actorId));
+    }
+
+    /** Queues a REFUND manual review for the order (deduplicated per order while a review is still pending). */
+    private void requestRefundReview(Order order, String reasonCode, String details, String suggestedAction) {
+        manualReviewService.enqueueReview(
+                com.memento3d.operations.reviewqueue.domain.model.ReviewType.REFUND,
+                com.memento3d.operations.reviewqueue.domain.model.ReviewPriority.HIGH,
+                order.getId(),
+                order.getOrderCode(),
+                order.getUserId(),
+                REFUND_REQUIRED_CONFIDENCE,
+                reasonCode,
+                details,
+                suggestedAction
+        );
+        log.warn("Refund review queued for order {} ({}): {}", order.getOrderCode(), reasonCode, details);
     }
 
     /**
@@ -762,6 +800,10 @@ public class OrderServiceImpl implements OrderService {
                         "totalPrice", saved.getTotalPrice()
                 )
         );
+
+        if (saved.getStatus() == OrderStatus.CANCELLED) {
+            onOrderCancelled(saved, managerId);
+        }
 
         return OrderResponse.fromEntity(saved, true);
     }

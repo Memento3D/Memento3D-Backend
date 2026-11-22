@@ -9,7 +9,10 @@ import com.memento3d.identity.domain.model.Role;
 import com.memento3d.operations.reviewqueue.application.service.ManualReviewService;
 import com.memento3d.orders.api.request.CreateOrderRequest;
 import com.memento3d.orders.api.response.OrderResponse;
+import com.memento3d.operations.reviewqueue.domain.model.ReviewPriority;
+import com.memento3d.operations.reviewqueue.domain.model.ReviewType;
 import com.memento3d.orders.application.service.impl.OrderServiceImpl;
+import com.memento3d.orders.domain.event.OrderCancelledEvent;
 import com.memento3d.orders.domain.model.Order;
 import com.memento3d.orders.domain.model.OrderStatus;
 import com.memento3d.orders.infrastructure.persistence.repository.OrderRepository;
@@ -144,16 +147,44 @@ class OrderPaymentLifecycleCharacterizationTest {
     }
 
     @Test
-    @DisplayName("CURRENT: cancelling a paid order only flips the status - payment stays PAID, no refund is requested")
-    void cancellingPaidOrderDoesNotRequestRefund() {
+    @DisplayName("cancelling a paid order queues a REFUND review, keeps it PAID (not REFUNDED) and cancels unstarted print jobs")
+    void cancellingPaidOrderRequestsRefund() {
         Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PAID);
         found(order);
 
         orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
 
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
-        assertEquals(PaymentStatus.PAID, order.getPaymentStatus());
+        assertEquals(PaymentStatus.PAID, order.getPaymentStatus(), "money has not been returned yet");
+        verify(manualReviewService).enqueueReview(eq(ReviewType.REFUND), eq(ReviewPriority.HIGH), eq(order.getId()),
+                eq("ORD-TEST-1"), eq(userId), any(), eq("ORDER_CANCELLED_AFTER_PAYMENT"), anyString(), eq("REFUND_FULL"));
+        verify(applicationEventPublisher).publishEvent(new OrderCancelledEvent(order.getId(), userId));
+    }
+
+    @Test
+    @DisplayName("cancelling an unpaid order requests no refund but still releases print jobs")
+    void cancellingUnpaidOrderRequestsNoRefund() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        found(order);
+
+        orderService.cancelOrder(order.getId(), userId, Role.ROLE_USER);
+
         verify(manualReviewService, never()).enqueueReview(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(applicationEventPublisher).publishEvent(new OrderCancelledEvent(order.getId(), userId));
+    }
+
+    @Test
+    @DisplayName("staff cancelling a paid order through a status update also queues a refund review")
+    void staffStatusUpdateToCancelledOfPaidOrderRequestsRefund() {
+        Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PAID);
+        found(order);
+        UUID managerId = UUID.randomUUID();
+
+        orderService.updateOrderStatus(order.getId(), OrderStatus.CANCELLED, managerId, Role.ROLE_MANAGER);
+
+        verify(manualReviewService).enqueueReview(eq(ReviewType.REFUND), any(), eq(order.getId()), any(), any(), any(),
+                eq("ORDER_CANCELLED_AFTER_PAYMENT"), anyString(), eq("REFUND_FULL"));
+        verify(applicationEventPublisher).publishEvent(new OrderCancelledEvent(order.getId(), managerId));
     }
 
     @Test
