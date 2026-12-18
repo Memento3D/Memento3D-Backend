@@ -127,7 +127,8 @@ app:
     user-ttl-hours: ${USER_CACHE_TTL_HOURS:1}
     scan-status-ttl-hours: ${SCAN_STATUS_CACHE_TTL_HOURS:6}
   jwt:
-    secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+    # Required: no default, so the app refuses to start without a real secret.
+    secret: ${JWT_SECRET}
     # 3600000 ms = 1 hour
     expiration-ms: ${JWT_EXPIRATION:3600000}
   oauth2:

@@ -70,6 +70,7 @@ public class AuthServiceImpl implements AuthService {
     private final TokenBlacklistService tokenBlacklistService;
     private final RefreshTokenService refreshTokenService;
     private final com.memento3d.identity.application.validator.UserRegistrationValidator userRegistrationValidator;
+    private final com.memento3d.identity.application.service.LoginAttemptService loginAttemptService;
 
     @Override
     @Transactional
@@ -170,9 +171,16 @@ public class AuthServiceImpl implements AuthService {
     public AuthResponse login(LoginRequest request) {
         String normalizedEmail = request.getEmail().trim().toLowerCase();
 
-        authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(normalizedEmail, request.getPassword())
-        );
+        loginAttemptService.checkNotBlocked(normalizedEmail);
+        try {
+            authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(normalizedEmail, request.getPassword())
+            );
+        } catch (org.springframework.security.authentication.BadCredentialsException ex) {
+            loginAttemptService.recordFailure(normalizedEmail);
+            throw ex;
+        }
+        loginAttemptService.recordSuccess(normalizedEmail);
 
         User user = userRepository.findByEmail(normalizedEmail)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with email: " + normalizedEmail));

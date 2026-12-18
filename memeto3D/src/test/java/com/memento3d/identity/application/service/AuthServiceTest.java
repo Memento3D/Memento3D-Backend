@@ -15,6 +15,10 @@ import com.memento3d.identity.domain.exception.EmailAlreadyExistsException;
 import com.memento3d.identity.domain.exception.InvalidTokenException;
 import com.memento3d.shared.exception.ResourceNotFoundException;
 import com.memento3d.identity.infrastructure.persistence.repository.UserRepository;
+import com.memento3d.identity.infrastructure.persistence.repository.EmailVerificationTokenRepository;
+import com.memento3d.identity.infrastructure.persistence.repository.LegalDocumentRepository;
+import com.memento3d.identity.infrastructure.persistence.repository.UserConsentRepository;
+import com.memento3d.identity.infrastructure.persistence.repository.UserIdentityRepository;
 import com.memento3d.identity.infrastructure.security.CustomUserDetails;
 import com.memento3d.identity.infrastructure.security.JwtService;
 import com.memento3d.identity.application.service.impl.AuthServiceImpl;
@@ -49,6 +53,21 @@ class AuthServiceTest {
     private UserRepository userRepository;
 
     @Mock
+    private UserIdentityRepository userIdentityRepository;
+
+    @Mock
+    private EmailVerificationTokenRepository emailVerificationTokenRepository;
+
+    @Mock
+    private LegalDocumentRepository legalDocumentRepository;
+
+    @Mock
+    private UserConsentRepository userConsentRepository;
+
+    @Mock
+    private LoginAttemptService loginAttemptService;
+
+    @Mock
     private PasswordEncoder passwordEncoder;
 
     @Mock
@@ -76,6 +95,7 @@ class AuthServiceTest {
                 .password("hashed_password")
                 .fullName("Nguyen Van A")
                 .role(Role.ROLE_USER)
+                .emailVerified(true)
                 .build();
     }
 
@@ -91,6 +111,7 @@ class AuthServiceTest {
                 .email("user@example.com")
                 .password("123456")
                 .fullName("Nguyen Van A")
+                .agreeTerms(true)
                 .build();
 
         when(userRepository.existsByEmail("user@example.com")).thenReturn(false);
@@ -100,7 +121,7 @@ class AuthServiceTest {
         RegisterResponse response = authService.register(request);
 
         assertNotNull(response);
-        assertEquals("Register successfully", response.getMessage());
+        assertEquals("Register successfully. Please check your email to verify your account.", response.getMessage());
         assertEquals(sampleUser.getEmail(), response.getUser().getEmail());
         assertEquals("Nguyen Van A", response.getUser().getFullName());
         verify(userRepository, times(1)).save(any(User.class));
@@ -113,6 +134,7 @@ class AuthServiceTest {
                 .email("user@example.com")
                 .password("123456")
                 .fullName("Nguyen Van A")
+                .agreeTerms(true)
                 .build();
 
         when(userRepository.existsByEmail("user@example.com")).thenReturn(true);
@@ -190,6 +212,24 @@ class AuthServiceTest {
                 .thenThrow(new BadCredentialsException("Bad credentials"));
 
         assertThrows(BadCredentialsException.class, () -> authService.login(request));
+        verify(loginAttemptService).recordFailure("user@example.com");
+        verify(loginAttemptService, never()).recordSuccess(any());
+    }
+
+    @Test
+    @DisplayName("Login khi tài khoản đang bị khóa tạm - không kiểm tra mật khẩu")
+    void testLoginBlockedAfterTooManyAttempts() {
+        LoginRequest request = LoginRequest.builder()
+                .email("user@example.com")
+                .password("123456")
+                .build();
+
+        doThrow(new com.memento3d.identity.domain.exception.TooManyLoginAttemptsException("blocked", 900))
+                .when(loginAttemptService).checkNotBlocked("user@example.com");
+
+        assertThrows(com.memento3d.identity.domain.exception.TooManyLoginAttemptsException.class,
+                () -> authService.login(request));
+        verify(authenticationManager, never()).authenticate(any());
     }
 
     @Test

@@ -76,6 +76,11 @@ class ScanControllerIntegrationTest {
     @Autowired
     private com.memento3d.identity.infrastructure.persistence.repository.RefreshTokenRepository refreshTokenRepository;
 
+    @Autowired private com.memento3d.assets.infrastructure.persistence.repository.UploadChunkRepository uploadChunkRepository;
+    @Autowired private com.memento3d.identity.infrastructure.persistence.repository.EmailVerificationTokenRepository emailVerificationTokenRepository;
+    @Autowired private com.memento3d.identity.infrastructure.persistence.repository.UserIdentityRepository userIdentityRepository;
+    @Autowired private com.memento3d.identity.infrastructure.persistence.repository.UserConsentRepository userConsentRepository;
+
     @Autowired
     private JwtService jwtService;
 
@@ -84,9 +89,13 @@ class ScanControllerIntegrationTest {
 
     @BeforeEach
     void setUp() throws Exception {
+        uploadChunkRepository.deleteAll();
         scanRepository.deleteAll();
         blacklistedTokenRepository.deleteAll();
         refreshTokenRepository.deleteAll();
+        emailVerificationTokenRepository.deleteAll();
+        userIdentityRepository.deleteAll();
+        userConsentRepository.deleteAll();
         userRepository.findByEmail("scan_user@example.com").ifPresent(userRepository::delete);
         userRepository.findByEmail("user_b@example.com").ifPresent(userRepository::delete);
 
@@ -95,12 +104,19 @@ class ScanControllerIntegrationTest {
                 .email("scan_user@example.com")
                 .password("Password123!")
                 .fullName("Scan User")
+                .agreeTerms(true)
                 .build();
 
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(registerRequest)))
                 .andExpect(status().isCreated());
+
+        // Registration now requires email verification before login.
+        User registered = userRepository.findByEmail("scan_user@example.com").orElseThrow();
+        registered.setEmailVerified(true);
+        registered.setStatus(com.memento3d.identity.domain.model.UserStatus.ACTIVE);
+        userRepository.save(registered);
 
         // 2. Login to get JWT
         LoginRequest loginRequest = LoginRequest.builder()
@@ -375,6 +391,7 @@ class ScanControllerIntegrationTest {
                 .email("other_user@example.com")
                 .password("Password123!")
                 .fullName("Other User")
+                .agreeTerms(true)
                 .build();
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -531,11 +548,16 @@ class ScanControllerIntegrationTest {
                 .email("user_b@example.com")
                 .password("Password123!")
                 .fullName("User B")
+                .agreeTerms(true)
                 .build();
         mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(registerB)))
                 .andExpect(status().isCreated());
+        User registeredB = userRepository.findByEmail("user_b@example.com").orElseThrow();
+        registeredB.setEmailVerified(true);
+        registeredB.setStatus(com.memento3d.identity.domain.model.UserStatus.ACTIVE);
+        userRepository.save(registeredB);
 
         LoginRequest loginB = LoginRequest.builder()
                 .email("user_b@example.com")
