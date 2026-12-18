@@ -90,6 +90,21 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(errorResponse);
     }
 
+    @ExceptionHandler(com.memento3d.identity.domain.exception.TooManyLoginAttemptsException.class)
+    public ResponseEntity<ErrorResponse> handleTooManyLoginAttempts(com.memento3d.identity.domain.exception.TooManyLoginAttemptsException ex, HttpServletRequest request) {
+        log.warn("Login blocked on path {}: {}", request.getRequestURI(), ex.getMessage());
+        ErrorResponse errorResponse = ErrorResponse.builder()
+                .timestamp(Instant.now())
+                .status(HttpStatus.TOO_MANY_REQUESTS.value())
+                .error("TOO_MANY_LOGIN_ATTEMPTS")
+                .message(ex.getMessage())
+                .path(request.getRequestURI())
+                .build();
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header("Retry-After", String.valueOf(ex.getRetryAfterSeconds()))
+                .body(errorResponse);
+    }
+
     @ExceptionHandler(com.memento3d.identity.domain.exception.TermsAgreementRequiredException.class)
     public ResponseEntity<ErrorResponse> handleTermsAgreementRequired(com.memento3d.identity.domain.exception.TermsAgreementRequiredException ex, HttpServletRequest request) {
         log.warn("Terms agreement required on path {}: {}", request.getRequestURI(), ex.getMessage());
