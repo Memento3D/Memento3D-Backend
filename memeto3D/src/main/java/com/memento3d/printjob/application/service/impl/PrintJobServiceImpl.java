@@ -89,7 +89,8 @@ public class PrintJobServiceImpl implements PrintJobService {
                 throw new BusinessException(HttpStatus.CONFLICT, "ORDER_CLOSED",
                         "Cannot create a print job for an order that is " + order.getStatus());
             }
-            if (order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid()) {
+            if ((order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid())
+                    && !isConfirmedCashOnDelivery(order)) {
                 throw new BusinessException(HttpStatus.CONFLICT, "ORDER_NOT_PAID",
                         "Cannot create a print job for an order that has not been paid");
             }
@@ -574,5 +575,16 @@ public class PrintJobServiceImpl implements PrintJobService {
         } catch (Exception e) {
             log.warn("Failed to publish outbox event for print job {}: {}", job.getId(), e.getMessage());
         }
+    }
+
+    /**
+     * A cash-on-delivery order is paid to the courier on delivery, so once staff have confirmed it (it left PENDING,
+     * which needs an open CASH payment) it may be printed while its payment is still PENDING.
+     */
+    private static boolean isConfirmedCashOnDelivery(com.memento3d.orders.domain.model.Order order) {
+        return order.getPaymentMethod() == com.memento3d.payment.domain.model.PaymentMethod.CASH
+                && order.getPaymentStatus() == com.memento3d.payment.domain.model.PaymentStatus.PENDING
+                && order.getStatus() != com.memento3d.orders.domain.model.OrderStatus.PENDING
+                && order.getStatus() != com.memento3d.orders.domain.model.OrderStatus.PENDING_PAYMENT;
     }
 }

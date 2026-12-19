@@ -615,7 +615,7 @@ class OrderPaymentLifecycleCharacterizationTest {
 
     private Product product(String price) {
         return Product.builder().id(UUID.randomUUID()).name("Keepsake").price(new BigDecimal(price))
-                .active(true).availability(ProductAvailability.AVAILABLE).build();
+                .active(true).availability(ProductAvailability.AVAILABLE).requiresPersonalModel(false).build();
     }
 
     @Test
