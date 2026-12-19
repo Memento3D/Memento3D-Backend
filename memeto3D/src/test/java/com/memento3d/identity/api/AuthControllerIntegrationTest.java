@@ -172,7 +172,7 @@ class AuthControllerIntegrationTest {
                 .andExpect(jsonPath("$.user.role", is("ROLE_USER")))
                 .andExpect(jsonPath("$.user.emailVerified", is(false)))
                 .andExpect(jsonPath("$.verificationRequired", is(true)))
-                .andExpect(jsonPath("$.verificationToken", notNullValue()))
+                .andExpect(jsonPath("$.verificationToken").doesNotExist())
                 .andReturn();
 
         // Assert database state
@@ -220,8 +220,8 @@ class AuthControllerIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
 
-        JsonNode jsonNode = objectMapper.readTree(regResult.getResponse().getContentAsString());
-        String token = jsonNode.get("verificationToken").asText();
+        // The token is only delivered by email, so read it from the database.
+        String token = latestVerificationToken("verify_me@gmail.com");
 
         // Verify email
         VerifyEmailRequest verifyRequest = new VerifyEmailRequest(token);
@@ -352,8 +352,7 @@ class AuthControllerIntegrationTest {
                 .andExpect(status().isCreated())
                 .andReturn();
 
-        String token = objectMapper.readTree(regResult.getResponse().getContentAsString())
-                .get("verificationToken").asText();
+        String token = latestVerificationToken("login_user@gmail.com");
 
         // Kích hoạt email
         mockMvc.perform(post("/api/auth/email/verify")
@@ -520,5 +519,12 @@ class AuthControllerIntegrationTest {
 
         assertTrue(userConsentRepository.existsByUserIdAndConsentTypeAndDocumentVersionAndAcceptedTrue(
                 user.getId(), "TERMS", "1.0"));
+    }
+
+    private String latestVerificationToken(String email) {
+        User user = userRepository.findByEmail(email).orElseThrow();
+        return emailVerificationTokenRepository.findTopByUserIdOrderByCreatedAtDesc(user.getId())
+                .orElseThrow()
+                .getToken();
     }
 }

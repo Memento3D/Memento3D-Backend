@@ -76,6 +76,18 @@ public class SmtpEmailService implements EmailService {
     }
 
     @Override
+    public void sendEmailVerificationEmail(String to, String fullName, String verifyLink, int ttlHours) {
+        String body = "<p>Xin chào <strong>" + esc(fullName) + "</strong>,</p>"
+                + "<p>Cảm ơn bạn đã đăng ký Memento3D. Nhấn vào nút bên dưới để xác thực địa chỉ email. "
+                + "Liên kết có hiệu lực trong <strong>" + ttlHours + " giờ</strong>.</p>"
+                + button("Xác thực email", verifyLink)
+                + "<p style=\"color:#64748b;font-size:13px\">Nếu nút không hoạt động, hãy sao chép liên kết sau vào trình duyệt:<br>"
+                + "<span style=\"word-break:break-all\">" + esc(verifyLink) + "</span></p>"
+                + "<p style=\"color:#64748b;font-size:13px\">Nếu bạn không đăng ký tài khoản, hãy bỏ qua email này.</p>";
+        dispatch(to, "Xác thực email Memento3D", layout("Xác thực email", body), "email-verification", verifyLink);
+    }
+
+    @Override
     public void sendPasswordChangedNotification(String to, String fullName) {
         String body = "<p>Xin chào <strong>" + esc(fullName) + "</strong>,</p>"
                 + "<p>Mật khẩu tài khoản Memento3D của bạn vừa được thay đổi. Mọi phiên đăng nhập cũ đã bị đăng xuất.</p>"
@@ -105,7 +117,7 @@ public class SmtpEmailService implements EmailService {
             log.warn("Người nhận: {}", to);
             log.warn("Tiêu đề: {}", subject);
             if (devActionLink != null) {
-                log.info(">>> LIÊN KẾT ĐẶT LẠI MẬT KHẨU (DÀNH CHO DEV / TEST LOCAL): <<<");
+                log.info(">>> LIÊN KẾT TRONG EMAIL (DÀNH CHO DEV / TEST LOCAL): <<<");
                 log.info("{}", devActionLink);
             }
             log.warn("Để gửi email thực tế đến hòm thư, vui lòng cấu hình MAIL_HOST, MAIL_USERNAME, MAIL_PASSWORD trong file application.yml hoặc biến môi trường.");

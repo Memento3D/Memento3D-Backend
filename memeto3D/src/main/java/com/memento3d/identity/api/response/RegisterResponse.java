@@ -20,7 +20,4 @@ public class RegisterResponse {
     @Schema(description = "Flag indicating email verification is required", example = "true")
     @Builder.Default
     private boolean verificationRequired = true;
-
-    @Schema(description = "Verification token (included for development / automated testing convenience)")
-    private String verificationToken;
 }

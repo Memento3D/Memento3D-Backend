@@ -44,10 +44,13 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -71,6 +74,12 @@ public class AuthServiceImpl implements AuthService {
     private final RefreshTokenService refreshTokenService;
     private final com.memento3d.identity.application.validator.UserRegistrationValidator userRegistrationValidator;
     private final com.memento3d.identity.application.service.LoginAttemptService loginAttemptService;
+    private final com.memento3d.notification.service.EmailService emailService;
+
+    private static final int VERIFICATION_TTL_HOURS = 24;
+
+    @Value("${app.frontend.base-url:http://localhost:5173}")
+    private String frontendBaseUrl = "http://localhost:5173";
 
     @Override
     @Transactional
@@ -150,20 +159,24 @@ public class AuthServiceImpl implements AuthService {
         EmailVerificationToken verificationToken = EmailVerificationToken.builder()
                 .user(savedUser)
                 .token(verificationTokenStr)
-                .expiresAt(Instant.now().plus(24, ChronoUnit.HOURS))
+                .expiresAt(Instant.now().plus(VERIFICATION_TTL_HOURS, ChronoUnit.HOURS))
                 .build();
         emailVerificationTokenRepository.save(verificationToken);
-
-        log.info("Email verification link generated for {}: http://localhost:3000/verify-email/confirm?token={}",
-                normalizedEmail, verificationTokenStr);
+        sendVerificationEmail(savedUser, verificationTokenStr);
         log.info("Successfully registered user with id: {} and email: {}", savedUser.getId(), savedUser.getEmail());
 
         return RegisterResponse.builder()
                 .message("Register successfully. Please check your email to verify your account.")
                 .user(UserResponse.fromEntity(savedUser))
                 .verificationRequired(true)
-                .verificationToken(verificationTokenStr)
                 .build();
+    }
+
+    /** The token only travels inside the emailed link; it is never returned by the API. */
+    private void sendVerificationEmail(User user, String token) {
+        String link = frontendBaseUrl.replaceAll("/+$", "")
+                + "/verify-email/confirm?token=" + URLEncoder.encode(token, StandardCharsets.UTF_8);
+        emailService.sendEmailVerificationEmail(user.getEmail(), user.getFullName(), link, VERIFICATION_TTL_HOURS);
     }
 
     @Override
@@ -396,12 +409,11 @@ public class AuthServiceImpl implements AuthService {
         EmailVerificationToken newToken = EmailVerificationToken.builder()
                 .user(user)
                 .token(tokenStr)
-                .expiresAt(Instant.now().plus(24, ChronoUnit.HOURS))
+                .expiresAt(Instant.now().plus(VERIFICATION_TTL_HOURS, ChronoUnit.HOURS))
                 .build();
         emailVerificationTokenRepository.save(newToken);
-
-        log.info("New email verification link resent for {}: http://localhost:3000/verify-email/confirm?token={}",
-                normalizedEmail, tokenStr);
+        sendVerificationEmail(user, tokenStr);
+        log.info("Email verification link resent to {}", normalizedEmail);
     }
 
     @Override
