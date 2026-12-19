@@ -300,15 +300,15 @@ Truy cập Swagger UI tại: [http://localhost:8080/swagger-ui.html](http://loca
 
 ### Bước 2: Đăng nhập lấy JWT Token
 Hệ thống đã có sẵn tài khoản test được nạp sẵn từ `data.sql`:
-- **Email**: `user@memento3d.com`
-- **Mật khẩu**: `User@123456`
-- *(Hoặc tài khoản Admin: `admin@memento3d.com` / `Admin@123456`)*
+- **Email**: `<email-tai-khoan-thu>`
+- **Mật khẩu**: `<mật khẩu tài khoản thử>`
+- *(Hoặc tài khoản Admin: `<email-tai-khoan-thu>` / `<mật khẩu tài khoản thử>`)*
 
 Gửi request `POST /api/auth/login`:
 ```json
 {
-  "email": "user@memento3d.com",
-  "password": "User@123456"
+  "email": "<email-tai-khoan-thu>",
+  "password": "<mật khẩu tài khoản thử>"
 }
 ```
 Sao chép giá trị `accessToken` từ response.
@@ -316,7 +316,7 @@ Sao chép giá trị `accessToken` từ response.
 - Trên Postman: Vào tab **Authorization** -> Chọn Type **Bearer Token** -> Dán `accessToken`.
 
 ### Bước 3: Tạo đơn thanh toán MoMo
-Sử dụng mã đơn hàng mẫu `01111111-1111-1111-1111-111111111111` (thuộc sở hữu của `user@memento3d.com`, trị giá 150,000 VND, trạng thái `PENDING_PAYMENT`):
+Sử dụng mã đơn hàng mẫu `01111111-1111-1111-1111-111111111111` (thuộc sở hữu của `<email-tai-khoan-thu>`, trị giá 150,000 VND, trạng thái `PENDING_PAYMENT`):
 
 Gửi request `POST /api/payments`:
 ```json
@@ -329,7 +329,7 @@ Gửi request `POST /api/payments`:
 Nhận về response chứa `paymentUrl` (ví dụ: `https://test-payment.momo.vn/v2/gateway/pay?s=...`). Sao chép link này và dán vào trình duyệt để thấy trang giao diện thanh toán Sandbox của MoMo.
 
 ### Bước 4: Tạo đơn thanh toán ZaloPay
-Sử dụng mã đơn hàng mẫu `02222222-2222-2222-2222-222222222222` (thuộc sở hữu của `user@memento3d.com`, trị giá 280,000 VND, trạng thái `PENDING_PAYMENT`):
+Sử dụng mã đơn hàng mẫu `02222222-2222-2222-2222-222222222222` (thuộc sở hữu của `<email-tai-khoan-thu>`, trị giá 280,000 VND, trạng thái `PENDING_PAYMENT`):
 
 Gửi request `POST /api/payments`:
 ```json
