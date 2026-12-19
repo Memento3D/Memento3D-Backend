@@ -32,7 +32,9 @@ public class OAuth2DocumentationController {
             HttpServletResponse response
     ) throws IOException {
         // Fallback in case request bypasses filter: redirect directly to Google OAuth2 entrypoint
-        String target = "/oauth2/authorization/google" + (redirectUri != null ? "?redirect_uri=" + redirectUri : "");
+        String target = "/oauth2/authorization/google" + (redirectUri != null
+                ? "?redirect_uri=" + java.net.URLEncoder.encode(redirectUri, java.nio.charset.StandardCharsets.UTF_8)
+                : "");
         response.sendRedirect(target);
     }
 }

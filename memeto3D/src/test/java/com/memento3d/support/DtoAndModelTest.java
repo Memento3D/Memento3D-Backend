@@ -136,7 +136,7 @@ class DtoAndModelTest {
         assertEquals(res1.getMessage(), res2.getMessage());
         assertEquals(res1.getUser(), res2.getUser());
 
-        RegisterResponse res3 = new RegisterResponse("Register successfully", userResponse, true, "mock-token");
+        RegisterResponse res3 = new RegisterResponse("Register successfully", userResponse, true);
         assertEquals("Register successfully", res3.getMessage());
     }
 

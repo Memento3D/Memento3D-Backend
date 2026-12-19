@@ -44,6 +44,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -66,6 +67,9 @@ class AuthServiceTest {
 
     @Mock
     private LoginAttemptService loginAttemptService;
+
+    @Mock
+    private com.memento3d.notification.service.EmailService emailService;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -125,6 +129,9 @@ class AuthServiceTest {
         assertEquals(sampleUser.getEmail(), response.getUser().getEmail());
         assertEquals("Nguyen Van A", response.getUser().getFullName());
         verify(userRepository, times(1)).save(any(User.class));
+        verify(emailService).sendEmailVerificationEmail(
+                eq(sampleUser.getEmail()), eq(sampleUser.getFullName()),
+                org.mockito.ArgumentMatchers.contains("/verify-email/confirm?token="), eq(24));
     }
 
     @Test

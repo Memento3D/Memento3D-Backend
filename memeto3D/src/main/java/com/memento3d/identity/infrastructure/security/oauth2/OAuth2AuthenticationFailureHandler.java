@@ -21,6 +21,7 @@ import static com.memento3d.identity.infrastructure.security.oauth2.HttpCookieOA
 public class OAuth2AuthenticationFailureHandler extends SimpleUrlAuthenticationFailureHandler {
 
     private final HttpCookieOAuth2AuthorizationRequestRepository authorizationRequestRepository;
+    private final OAuth2RedirectUriValidator redirectUriValidator;
 
     @Value("${app.oauth2.authorized-redirect-uri:http://localhost:5173/oauth2/redirect}")
     private String defaultRedirectUri;
@@ -30,6 +31,7 @@ public class OAuth2AuthenticationFailureHandler extends SimpleUrlAuthenticationF
                                         AuthenticationException exception) throws IOException {
         String targetUrl = CookieUtils.getCookie(request, REDIRECT_URI_PARAM_COOKIE_NAME)
                 .map(Cookie::getValue)
+                .filter(redirectUriValidator::isAuthorized)
                 .orElse(defaultRedirectUri);
 
         targetUrl = UriComponentsBuilder.fromUriString(targetUrl)
