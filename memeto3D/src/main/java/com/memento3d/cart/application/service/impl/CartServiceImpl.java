@@ -56,6 +56,9 @@ public class CartServiceImpl implements CartService {
         if (!product.isPurchasable()) {
             throw new ProductInactiveException("Product '" + product.getName() + "' is currently inactive or out of stock");
         }
+        if (product.isRequiresPersonalModel()) {
+            throw new com.memento3d.products.domain.exception.PersonalModelRequiredException(product.getName());
+        }
 
         Cart cart = getOrCreateCart(customerId);
 

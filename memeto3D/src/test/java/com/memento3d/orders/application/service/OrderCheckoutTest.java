@@ -78,6 +78,7 @@ class OrderCheckoutTest {
                 .name("Standard Keepsake Desk Sculpture")
                 .price(new BigDecimal("350000"))
                 .active(true)
+                .requiresPersonalModel(false)
                 .availability(ProductAvailability.AVAILABLE)
                 .build();
 

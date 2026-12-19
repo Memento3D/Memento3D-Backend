@@ -125,6 +125,9 @@ public class PaymentServiceImpl implements PaymentService {
                 .build();
 
         transaction = transactionRepository.save(transaction);
+        // The order records the method of its current payment attempt, so a switch away from cash on delivery is not
+        // later mistaken for an open COD order.
+        order.setPaymentMethod(request.getPaymentMethod());
 
         // Fraud & velocity risk assessment
         if (fraudDetectorService != null) {
@@ -137,7 +140,7 @@ public class PaymentServiceImpl implements PaymentService {
 
         // CASH Method: no external gateway call required
         if (request.getPaymentMethod() == PaymentMethod.CASH) {
-            order.setPaymentMethod(PaymentMethod.CASH);
+            // order.paymentMethod is set above for every method
             log.info("Created CASH payment transaction ID={} for order ID={}", transaction.getId(), order.getId());
             publishPaymentStatusEvent(transaction);
             return PaymentResponse.builder()
@@ -279,6 +282,16 @@ public class PaymentServiceImpl implements PaymentService {
 
         if (transaction.isTerminal()) {
             throw new PaymentException("Cannot cancel payment in terminal state: " + transaction.getStatus());
+        }
+
+        // A cash-on-delivery transaction is the order's promise to pay the courier. Cancelling it alone left the order
+        // PENDING with nothing to pay or confirm. The order is cancelled instead, or the customer picks another method
+        // (createPayment then supersedes the cash transaction).
+        if (transaction.getPaymentMethod() == PaymentMethod.CASH) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "COD_PAYMENT_NOT_CANCELLABLE",
+                    "Không thể hủy riêng giao dịch thanh toán khi nhận hàng. Hãy hủy đơn hàng hoặc chọn phương thức thanh toán khác.");
         }
 
         transaction.markCancelled("Cancelled by user request");

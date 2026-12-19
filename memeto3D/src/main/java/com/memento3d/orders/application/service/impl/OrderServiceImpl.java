@@ -267,6 +267,10 @@ public class OrderServiceImpl implements OrderService {
             if (!product.isPurchasable()) {
                 throw new ProductInactiveException("Product '" + product.getName() + "' is no longer active or in stock");
             }
+            // A cart filled before personalized products were blocked from the cart must not check out either.
+            if (product.isRequiresPersonalModel()) {
+                throw new com.memento3d.products.domain.exception.PersonalModelRequiredException(product.getName());
+            }
 
             BigDecimal itemUnitPrice = product.getPrice();
             int qty = cartItem.getQuantity();
@@ -956,18 +960,33 @@ public class OrderServiceImpl implements OrderService {
         return "ORD-" + datePart + "-" + sequencePart;
     }
     /**
-     * An order may only be CONFIRMED (and so enter production) once it has been paid. Payment confirmation moves the
-     * order to CONFIRMED itself (markAsPaid); this stops staff from confirming an unpaid order by hand. CASH orders
-     * are confirmed through the cash-payment confirmation, which marks the order paid first. Whether staff may
-     * confirm an unpaid CASH/COD order directly is an open business question (question 2).
+     * An order may only be CONFIRMED (and so enter production) once it is cleared for production: it has been paid,
+     * or it is a cash-on-delivery order whose cash payment is still open. A COD customer pays the courier on delivery,
+     * so the cash is confirmed later, and must be before the order can be DELIVERED or COMPLETED.
      */
     private void requirePaidBeforeConfirmation(Order order, OrderStatus next) {
-        if (next == OrderStatus.CONFIRMED && (order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid())) {
+        boolean paid = order.getPaymentStatus() != null && order.getPaymentStatus().isPaid();
+        if (next == OrderStatus.CONFIRMED && !paid && !hasOpenCashOnDeliveryPayment(order)) {
             throw new com.memento3d.shared.exception.BusinessException(
                     org.springframework.http.HttpStatus.CONFLICT,
                     "ORDER_NOT_PAID",
                     "Đơn hàng chưa được thanh toán nên không thể xác nhận để sản xuất.");
         }
+        if ((next == OrderStatus.DELIVERED || next == OrderStatus.COMPLETED) && !paid) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "COD_CASH_NOT_CONFIRMED",
+                    "Cần xác nhận đã thu tiền mặt trước khi hoàn tất giao hàng cho đơn này.");
+        }
+    }
+
+    /** True when the order is unpaid and has a still-open CASH (cash on delivery) payment transaction. */
+    private boolean hasOpenCashOnDeliveryPayment(Order order) {
+        if (order.getPaymentStatus() != PaymentStatus.PENDING) {
+            return false;
+        }
+        return paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING).stream()
+                .anyMatch(tx -> tx.getPaymentMethod() == com.memento3d.payment.domain.model.PaymentMethod.CASH);
     }
 
     private void requireCustomProductionTransition(Order order,OrderStatus next) {

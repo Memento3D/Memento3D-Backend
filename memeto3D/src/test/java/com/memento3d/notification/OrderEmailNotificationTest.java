@@ -365,6 +365,7 @@ class OrderEmailNotificationTest {
                 .id(orderId)
                 .userId(customerId)
                 .status(OrderStatus.SHIPPED)
+                .paymentStatus(com.memento3d.payment.domain.model.PaymentStatus.PAID)
                 .build();
 
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(shippedOrder));

@@ -83,6 +83,32 @@ class PrintJobOrderGateTest {
     }
 
     @Test
+    @DisplayName("a confirmed cash-on-delivery order passes the payment gate before the cash is collected")
+    void confirmedCashOnDeliveryOrderPassesPaymentGate() {
+        Order order = order(OrderStatus.CONFIRMED, PaymentStatus.PENDING);
+        order.setPaymentMethod(com.memento3d.payment.domain.model.PaymentMethod.CASH);
+        CreatePrintJobRequest request = requestFor(order);
+
+        // The payment gate is passed; the call then fails later for want of stock setup in this unit test.
+        Exception ex = assertThrows(Exception.class, () -> service.createPrintJob(request, UUID.randomUUID()));
+        if (ex instanceof BusinessException business) {
+            org.junit.jupiter.api.Assertions.assertNotEquals("ORDER_NOT_PAID", business.getErrorCode());
+        }
+    }
+
+    @Test
+    @DisplayName("an unconfirmed cash-on-delivery order is still not printable")
+    void pendingCashOnDeliveryOrderIsRejected() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        order.setPaymentMethod(com.memento3d.payment.domain.model.PaymentMethod.CASH);
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> service.createPrintJob(requestFor(order), UUID.randomUUID()));
+
+        assertEquals("ORDER_NOT_PAID", ex.getErrorCode());
+    }
+
+    @Test
     @DisplayName("a missing payment status counts as unpaid")
     void nullPaymentStatusIsUnpaid() {
         Order order = order(OrderStatus.CONFIRMED, null);
