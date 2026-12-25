@@ -132,9 +132,15 @@ public class PaymentTransaction {
         this.expiredAt = expiresAt;
     }
 
-    public boolean isTerminal() {
+    /** The money was collected, whether or not it has been refunded since: a repeated callback must change nothing. */
+    public boolean isSettled() {
         return this.status == PaymentStatus.SUCCESS
                 || this.status == PaymentStatus.PAID
+                || this.status == PaymentStatus.REFUNDED;
+    }
+
+    public boolean isTerminal() {
+        return isSettled()
                 || this.status == PaymentStatus.FAILED
                 || this.status == PaymentStatus.CANCELLED
                 || this.status == PaymentStatus.EXPIRED;
@@ -179,6 +185,10 @@ public class PaymentTransaction {
     public void markCancelled(String reason) {
         this.status = PaymentStatus.CANCELLED;
         this.failureMessage = reason;
+    }
+
+    public void markRefunded() {
+        this.status = PaymentStatus.REFUNDED;
     }
 
     public void markExpired() {

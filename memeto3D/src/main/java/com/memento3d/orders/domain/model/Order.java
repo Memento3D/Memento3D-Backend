@@ -192,6 +192,11 @@ public class Order {
         }
     }
 
+    public void markAsRefunded() {
+        this.status = OrderStatus.REFUNDED;
+        this.paymentStatus = PaymentStatus.REFUNDED;
+    }
+
     public void cancel() {
         this.status = OrderStatus.CANCELLED;
         if (this.paymentStatus == PaymentStatus.PENDING) {

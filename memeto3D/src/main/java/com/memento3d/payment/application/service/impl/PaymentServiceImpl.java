@@ -361,7 +361,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new PaymentSecurityException("MoMo partnerCode mismatch");
         }
 
-        PaymentTransaction transaction = transactionRepository.findByMerchantTransactionId(ipnRequest.getOrderId())
+        PaymentTransaction transaction = transactionRepository.findByMerchantTransactionIdForUpdate(ipnRequest.getOrderId())
                 .orElseThrow(() -> new ResourceNotFoundException("Transaction not found for MoMo orderId: " + ipnRequest.getOrderId()));
 
         BigDecimal ipnAmount = BigDecimal.valueOf(ipnRequest.getAmount());
@@ -371,8 +371,8 @@ public class PaymentServiceImpl implements PaymentService {
             throw new PaymentAmountMismatchException("Payment amount mismatch in MoMo IPN");
         }
 
-        if (transaction.getStatus() == PaymentStatus.SUCCESS) {
-            log.info("Transaction {} is already marked as SUCCESS. Acknowledging duplicate MoMo IPN.", transaction.getId());
+        if (transaction.isSettled()) {
+            log.info("Transaction {} is already {}. Acknowledging duplicate MoMo IPN.", transaction.getId(), transaction.getStatus());
             return MomoIpnResponse.success(ipnRequest.getPartnerCode(), ipnRequest.getOrderId(), ipnRequest.getRequestId());
         }
 
@@ -421,7 +421,7 @@ public class PaymentServiceImpl implements PaymentService {
         log.info("Parsed ZaloPay callback data for app_trans_id: {}, zp_trans_id: {}, amount: {}",
                 data.getAppTransId(), data.getZpTransId(), data.getAmount());
 
-        PaymentTransaction transaction = transactionRepository.findByMerchantTransactionId(data.getAppTransId())
+        PaymentTransaction transaction = transactionRepository.findByMerchantTransactionIdForUpdate(data.getAppTransId())
                 .orElse(null);
 
         if (transaction == null) {
@@ -436,8 +436,8 @@ public class PaymentServiceImpl implements PaymentService {
             return ZaloPayCallbackResponse.fail("Amount mismatch");
         }
 
-        if (transaction.getStatus() == PaymentStatus.SUCCESS) {
-            log.info("Transaction {} already SUCCESS. Returning ZaloPay success acknowledgment.", transaction.getId());
+        if (transaction.isSettled()) {
+            log.info("Transaction {} already {}. Returning ZaloPay success acknowledgment.", transaction.getId(), transaction.getStatus());
             return ZaloPayCallbackResponse.success();
         }
 

@@ -171,7 +171,7 @@ class VnpayPaymentServiceImplTest {
                 .merchantTransactionId(txnRef)
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId(txnRef)).thenReturn(Optional.of(tx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate(txnRef)).thenReturn(Optional.of(tx));
 
         Map<String, String> ipnParams = new HashMap<>();
         ipnParams.put("vnp_Amount", "55000000"); // 550,000 * 100
@@ -214,7 +214,7 @@ class VnpayPaymentServiceImplTest {
         assertThat(ipnResponse.getRspCode()).isEqualTo("97");
         assertThat(ipnResponse.getMessage()).isEqualTo("Invalid Checksum");
 
-        verify(transactionRepository, never()).findByMerchantTransactionId(any());
+        verify(transactionRepository, never()).findByMerchantTransactionIdForUpdate(any());
         verify(orderService, never()).updateOrderStatusPaid(any());
     }
 
@@ -230,7 +230,7 @@ class VnpayPaymentServiceImplTest {
                 .merchantTransactionId(txnRef)
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId(txnRef)).thenReturn(Optional.of(tx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate(txnRef)).thenReturn(Optional.of(tx));
 
         Map<String, String> ipnParams = new HashMap<>();
         ipnParams.put("vnp_Amount", "10000000"); // Manipulated: 100,000 VND
@@ -261,7 +261,7 @@ class VnpayPaymentServiceImplTest {
                 .merchantTransactionId(txnRef)
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId(txnRef)).thenReturn(Optional.of(alreadySuccessTx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate(txnRef)).thenReturn(Optional.of(alreadySuccessTx));
 
         Map<String, String> ipnParams = new HashMap<>();
         ipnParams.put("vnp_Amount", "55000000");
@@ -294,7 +294,7 @@ class VnpayPaymentServiceImplTest {
                 .merchantTransactionId(txnRef)
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId(txnRef)).thenReturn(Optional.of(pendingTx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate(txnRef)).thenReturn(Optional.of(pendingTx));
 
         Map<String, String> ipnParams = new HashMap<>();
         ipnParams.put("vnp_Amount", "55000000");
@@ -326,7 +326,7 @@ class VnpayPaymentServiceImplTest {
                 .merchantTransactionId(txnRef)
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId(txnRef)).thenReturn(Optional.of(pendingTx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate(txnRef)).thenReturn(Optional.of(pendingTx));
 
         Map<String, String> ipnParams = new HashMap<>();
         ipnParams.put("vnp_Amount", "55000000");
@@ -371,5 +371,32 @@ class VnpayPaymentServiceImplTest {
         assertThat(retryResponse.getPaymentUrl()).contains("vnp_SecureHash=");
 
         verify(transactionRepository, times(1)).save(any(PaymentTransaction.class));
+    }
+
+    @Test
+    @DisplayName("K9 — IPN and browser return repeated after a refund: the transaction stays REFUNDED")
+    void repeatedCallbacksAfterRefundChangeNothing() {
+        String txnRef = "M3D-ORD-0001-1728830000";
+        PaymentTransaction refundedTx = PaymentTransaction.builder()
+                .id(UUID.randomUUID())
+                .orderId(orderId)
+                .amount(new BigDecimal("550000.00"))
+                .status(PaymentStatus.REFUNDED)
+                .merchantTransactionId(txnRef)
+                .build();
+        when(transactionRepository.findByMerchantTransactionIdForUpdate(txnRef)).thenReturn(Optional.of(refundedTx));
+
+        Map<String, String> params = new HashMap<>();
+        params.put("vnp_Amount", "55000000");
+        params.put("vnp_ResponseCode", "00");
+        params.put("vnp_TransactionStatus", "00");
+        params.put("vnp_TxnRef", txnRef);
+        params.put("vnp_SecureHash", signatureService.hashAllFields(params, secretKey));
+
+        assertThat(vnpayPaymentService.processIpn(params).getRspCode()).isEqualTo("02");
+        assertThat(vnpayPaymentService.processReturn(params).getStatus()).isEqualTo(PaymentStatus.REFUNDED);
+
+        verify(orderService, never()).updateOrderStatusPaid(any());
+        verify(transactionRepository, never()).save(any());
     }
 }

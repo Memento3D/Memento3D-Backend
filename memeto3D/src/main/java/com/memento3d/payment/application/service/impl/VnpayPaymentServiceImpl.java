@@ -177,8 +177,8 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
             throw new ResourceNotFoundException("Mã tham chiếu giao dịch vnp_TxnRef không hợp lệ");
         }
 
-        // 2. Lookup transaction by merchantTransactionId
-        PaymentTransaction transaction = transactionRepository.findByMerchantTransactionId(txnRef)
+        // 2. Lookup transaction with a row lock: the customer's return redirect and the IPN often arrive together
+        PaymentTransaction transaction = transactionRepository.findByMerchantTransactionIdForUpdate(txnRef)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy giao dịch với mã tham chiếu: " + txnRef));
 
         // 3. Verify amount
@@ -258,8 +258,8 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
             return VnpayIpnResponse.orderNotFound();
         }
 
-        // 2. Lookup transaction
-        Optional<PaymentTransaction> txOpt = transactionRepository.findByMerchantTransactionId(txnRef);
+        // 2. Lookup transaction with a row lock, so the idempotency check below sees what a concurrent IPN committed
+        Optional<PaymentTransaction> txOpt = transactionRepository.findByMerchantTransactionIdForUpdate(txnRef);
         if (txOpt.isEmpty()) {
             log.warn("VNPAY IPN transaction not found for txnRef: {}", txnRef);
             return VnpayIpnResponse.orderNotFound();
@@ -286,9 +286,9 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
             return VnpayIpnResponse.invalidAmount();
         }
 
-        // 4. Idempotency Check: if transaction is already in SUCCESS or PAID, acknowledge immediately
-        if (transaction.getStatus() == PaymentStatus.SUCCESS || transaction.getStatus() == PaymentStatus.PAID) {
-            log.info("Transaction {} is already SUCCESS. Acknowledging duplicate VNPAY IPN.", transaction.getId());
+        // 4. Idempotency Check: a transaction that was already paid (or refunded since) is acknowledged immediately
+        if (transaction.isSettled()) {
+            log.info("Transaction {} is already {}. Acknowledging duplicate VNPAY IPN.", transaction.getId(), transaction.getStatus());
             return VnpayIpnResponse.alreadyConfirmed();
         }
 

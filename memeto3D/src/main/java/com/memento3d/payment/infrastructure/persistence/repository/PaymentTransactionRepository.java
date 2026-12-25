@@ -2,8 +2,12 @@ package com.memento3d.payment.infrastructure.persistence.repository;
 
 import com.memento3d.payment.domain.model.PaymentStatus;
 import com.memento3d.payment.domain.model.PaymentTransaction;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
@@ -13,6 +17,16 @@ import java.util.UUID;
 @Repository
 public interface PaymentTransactionRepository extends JpaRepository<PaymentTransaction, UUID>, JpaSpecificationExecutor<PaymentTransaction> {
     Optional<PaymentTransaction> findByMerchantTransactionId(String merchantTransactionId);
+
+    /**
+     * Loads the transaction with a row lock (SELECT ... FOR UPDATE) held until the caller's transaction ends. Gateway
+     * callbacks use this so identical notifications arriving together are processed one after another: the later ones
+     * see the status written by the first and are acknowledged as duplicates.
+     */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT t FROM PaymentTransaction t WHERE t.merchantTransactionId = :txnRef")
+    Optional<PaymentTransaction> findByMerchantTransactionIdForUpdate(@Param("txnRef") String txnRef);
+
     Optional<PaymentTransaction> findByRequestId(String requestId);
     Optional<PaymentTransaction> findByIdAndUserId(UUID id, UUID userId);
     List<PaymentTransaction> findByOrderIdOrderByCreatedAtDesc(UUID orderId);

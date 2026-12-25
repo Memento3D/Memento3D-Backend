@@ -267,7 +267,7 @@ class PaymentServiceImplTest {
                 .merchantTransactionId("MM_123456")
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId("MM_123456")).thenReturn(Optional.of(tx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate("MM_123456")).thenReturn(Optional.of(tx));
 
         MomoIpnResponse response = paymentService.processMomoIpn(ipn);
 
@@ -293,7 +293,7 @@ class PaymentServiceImplTest {
         when(momoSignatureService.verifyIpnSignature(eq(ipn), any(), any())).thenReturn(false);
 
         assertThrows(PaymentSecurityException.class, () -> paymentService.processMomoIpn(ipn));
-        verify(transactionRepository, never()).findByMerchantTransactionId(any());
+        verify(transactionRepository, never()).findByMerchantTransactionIdForUpdate(any());
     }
 
     @Test
@@ -315,7 +315,7 @@ class PaymentServiceImplTest {
                 .status(PaymentStatus.PENDING)
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId("MM_123456")).thenReturn(Optional.of(tx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate("MM_123456")).thenReturn(Optional.of(tx));
 
         assertThrows(PaymentAmountMismatchException.class, () -> paymentService.processMomoIpn(ipn));
         verify(orderService, never()).updateOrderStatusPaid(any());
@@ -343,7 +343,7 @@ class PaymentServiceImplTest {
                 .status(PaymentStatus.SUCCESS) // Already SUCCESS
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId("MM_123456")).thenReturn(Optional.of(tx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate("MM_123456")).thenReturn(Optional.of(tx));
 
         MomoIpnResponse response = paymentService.processMomoIpn(ipn);
 
@@ -372,7 +372,7 @@ class PaymentServiceImplTest {
                 .merchantTransactionId("261013_999")
                 .build();
 
-        when(transactionRepository.findByMerchantTransactionId("261013_999")).thenReturn(Optional.of(tx));
+        when(transactionRepository.findByMerchantTransactionIdForUpdate("261013_999")).thenReturn(Optional.of(tx));
 
         ZaloPayCallbackResponse response = paymentService.processZaloPayCallback(callbackRequest);
 
@@ -396,7 +396,7 @@ class PaymentServiceImplTest {
 
         assertThrows(PaymentSecurityException.class, () -> paymentService.processZaloPayCallback(callbackRequest));
 
-        verify(transactionRepository, never()).findByMerchantTransactionId(any());
+        verify(transactionRepository, never()).findByMerchantTransactionIdForUpdate(any());
         verify(orderService, never()).updateOrderStatusPaid(any());
     }
 

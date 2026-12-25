@@ -8,11 +8,14 @@ import com.memento3d.operations.reviewqueue.domain.model.ReviewPriority;
 import com.memento3d.operations.reviewqueue.domain.model.ReviewStatus;
 import com.memento3d.operations.reviewqueue.domain.model.ReviewType;
 import com.memento3d.operations.reviewqueue.infrastructure.persistence.repository.ManualReviewItemRepository;
+import com.memento3d.payment.application.service.RefundSettlementService;
+import com.memento3d.shared.exception.BusinessException;
 import com.memento3d.shared.exception.ResourceNotFoundException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +30,7 @@ import java.util.UUID;
 public class ManualReviewServiceImpl implements ManualReviewService {
 
     private final ManualReviewItemRepository repository;
+    private final RefundSettlementService refundSettlementService;
 
     @Override
     @Transactional
@@ -96,8 +100,22 @@ public class ManualReviewServiceImpl implements ManualReviewService {
 
         log.info("Resolving manual review item {} to status {} by reviewer {}", id, request.getStatus(), reviewerId);
 
+        String notes = request.getReviewerNotes();
+        if (item.getReviewType() == ReviewType.REFUND) {
+            // The refund is already recorded on the order and its transactions, so the decision can't be taken back.
+            if (item.getStatus() == ReviewStatus.APPROVED) {
+                throw new BusinessException(HttpStatus.CONFLICT, "REFUND_ALREADY_APPROVED",
+                        "Yêu cầu hoàn tiền này đã được duyệt trước đó.");
+            }
+            if (request.getStatus() == ReviewStatus.APPROVED) {
+                String refundNote = refundSettlementService.settleRefund(
+                        item.getReferenceId(), item.getSuggestedAction(), request.getRefundReference(), reviewerId);
+                notes = notes == null || notes.isBlank() ? refundNote : notes + "\n" + refundNote;
+            }
+        }
+
         item.setStatus(request.getStatus());
-        item.setReviewerNotes(request.getReviewerNotes());
+        item.setReviewerNotes(notes);
         item.setAssignedTo(reviewerId);
         item.setResolvedAt(Instant.now());
 

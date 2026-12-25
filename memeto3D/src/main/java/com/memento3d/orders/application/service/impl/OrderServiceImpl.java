@@ -37,6 +37,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
+import com.memento3d.payment.application.service.RefundSettlementService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -125,14 +126,14 @@ public class OrderServiceImpl implements OrderService {
             requestRefundReview(order, "PAYMENT_RECEIVED_FOR_CLOSED_ORDER",
                     "Nhận được thanh toán thành công cho đơn hàng đã " + order.getStatus()
                             + ". Không cấp quyền; cần hoàn tiền cho khách hàng.",
-                    "REFUND_FULL");
+                    RefundSettlementService.ACTION_REFUND_FULL);
             return;
         }
         if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
             requestRefundReview(order, "DUPLICATE_PAYMENT",
                     "Đơn hàng đã được thanh toán trước đó nhưng nhận thêm một giao dịch thanh toán thành công khác."
                             + " Cần hoàn lại giao dịch thừa.",
-                    "REFUND_DUPLICATE_PAYMENT");
+                    RefundSettlementService.ACTION_REFUND_DUPLICATE_PAYMENT);
             return;
         }
         order.markAsPaid();
@@ -725,7 +726,7 @@ public class OrderServiceImpl implements OrderService {
         if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
             requestRefundReview(order, "ORDER_CANCELLED_AFTER_PAYMENT",
                     "Đơn hàng đã thanh toán nhưng bị hủy. Cần hoàn tiền cho khách hàng.",
-                    "REFUND_FULL");
+                    RefundSettlementService.ACTION_REFUND_FULL);
         }
         applicationEventPublisher.publishEvent(new OrderCancelledEvent(order.getId(), actorId));
     }
