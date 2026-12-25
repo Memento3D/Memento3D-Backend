@@ -502,6 +502,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
                                 .price((BigDecimal) def[6])
                                 .thumbnailUrl((String) def[7])
                                 .images((String) def[8])
+                                .requiresPersonalModel(true)
                                 .featured((Boolean) def[9])
                                 .active((Boolean) def[10])
                                 .availability(ProductAvailability.AVAILABLE)
