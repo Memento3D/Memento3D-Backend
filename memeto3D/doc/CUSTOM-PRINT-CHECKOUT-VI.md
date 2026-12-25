@@ -24,6 +24,23 @@ Không gửi `totalPrice` hoặc `quoteId` cho nhánh này. User phải lưu tr�
 
 201 trả OrderResponse ở `PENDING`, `PENDING_REVIEW`, tổng tạm thời 0 vì chưa có báo giá; đây không phải đơn miễn phí. Đơn có một item custom Resin SLA, số lượng 1. Xưởng duyệt/báo giá sau; giá không do client quyết định.
 
+### Món khách chọn từ danh mục (không bắt buộc)
+
+Khi khách bắt đầu từ trang sản phẩm, gửi thêm `requestedProduct`:
+
+```json
+"requestedProduct": {
+  "productId": "UUID sản phẩm",
+  "quantity": 2,
+  "size": "Standard (12-15cm)",
+  "material": "High-Detail Resin",
+  "base": "Gỗ Walnut cao cấp",
+  "note": "Khắc chữ trên đế"
+}
+```
+
+BE tự lấy tên và giá niêm yết từ danh mục rồi lưu vào `items[0].customization.requestedProduct`. Tên món trong đơn là tên sản phẩm. Giá niêm yết chỉ để xưởng tham khảo; tổng đơn vẫn là 0 cho đến khi có báo giá. Số lượng item vẫn là 1, vì xưởng báo giá trọn đơn; số lượng khách muốn nằm trong `requestedProduct.quantity`. Sản phẩm ngừng bán trả 400 `PRODUCT_INACTIVE`, không tồn tại trả 404.
+
 ## Bản cố định và file
 
 `GET /api/v1/orders/{orderId}/custom-design` dành cho chủ đơn hoặc ADMIN/MANAGER/OPERATOR. Response gồm `id`, `orderItemId`, output/fit/revision, selection, asset names, `requestedHeightCm`, `snapshotSha256`, trạng thái, `downloadUrl`, `artifactSha256`, `artifactSizeBytes`, `modelVersionId`, `approvedForProduction` và ghi chú duyệt. `approvedForProduction=true` sau duyệt kỹ thuật để mở luồng chuẩn bị sản xuất; `readyForMachine=false` vì GLB chưa phải file slice chạy máy.

@@ -419,6 +419,15 @@ public class OrderServiceImpl implements OrderService {
         log.info("Created PENDING Cash transaction ID={} for order ID={}", cashTx.getId(), order.getId());
     }
 
+    private Product requirePurchasableProduct(UUID productId) {
+        Product product = productRepository.findById(productId)
+                .orElseThrow(() -> new ProductNotFoundException("Product not found: " + productId));
+        if (!product.isPurchasable()) {
+            throw new ProductInactiveException("Product '" + product.getName() + "' is no longer active or in stock");
+        }
+        return product;
+    }
+
     private Order createCustomOrder(CreateOrderRequest request,UUID userId,String code) {
         if(request.getQuoteId()!=null || request.getTotalPrice()!=null || request.getRequestedHeightCm()==null
             || request.getRequestedHeightCm()<8 || request.getRequestedHeightCm()>20)
@@ -430,10 +439,18 @@ public class OrderServiceImpl implements OrderService {
             .fulfillmentType(FULFILLMENT_TYPE_PHYSICAL).paymentType(PAYMENT_TYPE_FULL).idempotencyKey(request.getIdempotencyKey())
             .paymentStatus(PaymentStatus.PENDING).recipientName(request.getRecipientName()).shippingAddress(request.getShippingAddress())
             .phone(request.getPhone()).note(request.getNote()).build();
-        var summary=Map.of("kind","CUSTOM_PRINT_V1","modelOutputId",snapshot.modelOutputId(),"fitResultId",snapshot.fitResultId(),
+        var chosen=request.getRequestedProduct();
+        Product product=chosen==null?null:requirePurchasableProduct(chosen.getProductId());
+        var summary=new LinkedHashMap<String,Object>(Map.of("kind","CUSTOM_PRINT_V1","modelOutputId",snapshot.modelOutputId(),"fitResultId",snapshot.fitResultId(),
             "revision",snapshot.revision(),"selection",snapshot.selection(),"assets",snapshot.assets().stream().map(a->Map.of("name",a.name(),"slot",a.slot(),"assetVersionId",a.assetVersionId())).toList(),
-            "requestedHeightCm",request.getRequestedHeightCm(),"material","Resin SLA — workshop review required");
-        var item=OrderItem.builder().productNameSnapshot("Kỷ vật 3D tùy chỉnh").unitPrice(BigDecimal.ZERO).quantity(1).subtotal(BigDecimal.ZERO)
+            "requestedHeightCm",request.getRequestedHeightCm(),"material","Resin SLA — workshop review required"));
+        if(chosen!=null) {
+            // The name and listed price come from the catalog, never from the client. The workshop still sets the real price.
+            summary.put("requestedProduct",com.memento3d.customization.application.service.RequestedProduct.of(chosen,product));
+            if(chosen.getNote()!=null)summary.put("personalization",chosen.getNote());
+        }
+        var item=OrderItem.builder().product(product).productNameSnapshot(product==null?"Kỷ vật 3D tùy chỉnh":product.getName())
+            .baseSnapshot(chosen==null?null:chosen.getBase()).unitPrice(BigDecimal.ZERO).quantity(1).subtotal(BigDecimal.ZERO)
             .skuSnapshot("CUSTOM-PRINT-V1").materialSnapshot("Resin SLA").technologySnapshot("SLA").dimensionsSnapshot(request.getRequestedHeightCm()+" cm")
             .customizationSnapshot(printDesignService.json(summary)).build();
         order.addItem(item);

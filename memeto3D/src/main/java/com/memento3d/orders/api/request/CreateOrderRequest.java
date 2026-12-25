@@ -28,6 +28,10 @@ public class CreateOrderRequest {
     @jakarta.validation.constraints.Min(8) @jakarta.validation.constraints.Max(20)
     private Integer requestedHeightCm;
 
+    @jakarta.validation.Valid
+    @Schema(description = "Optional catalog product the customer started from; only used with modelOutputId")
+    private RequestedProductRequest requestedProduct;
+
     @Schema(description = "Optional total price (server will recalculate based on active cart and product prices if empty)", example = "250000.00")
     private BigDecimal totalPrice;
 

@@ -104,8 +104,18 @@ public class PrintDesignService {
             || !Objects.equals(frozen.revision(),request.getCustomizationRevision())
             || !Objects.equals(((Number)r.get("requested_height_cm")).intValue(),request.getRequestedHeightCm())
             || !Objects.equals(order.getRecipientName(),request.getRecipientName()) || !Objects.equals(order.getPhone(),request.getPhone())
-            || !Objects.equals(order.getShippingAddress(),request.getShippingAddress()) || !Objects.equals(order.getNote(),request.getNote()))
+            || !Objects.equals(order.getShippingAddress(),request.getShippingAddress()) || !Objects.equals(order.getNote(),request.getNote())
+            || !sameRequestedProduct(order,request.getRequestedProduct()))
             throw conflict("IDEMPOTENCY_PAYLOAD_MISMATCH","This checkout key was already used for another request");
+    }
+    private boolean sameRequestedProduct(Order order,com.memento3d.orders.api.request.RequestedProductRequest request) {
+        var stored=order.getItems().stream().map(OrderItem::getCustomizationSnapshot).filter(Objects::nonNull)
+            .map(this::readRequestedProduct).filter(Objects::nonNull).findFirst().orElse(null);
+        return stored==null||request==null ? stored==null&&request==null : stored.matches(request);
+    }
+    private RequestedProduct readRequestedProduct(String json) {
+        try{return mapper.convertValue(mapper.readTree(json).get("requestedProduct"),RequestedProduct.class);}
+        catch(Exception e){throw conflict("CUSTOM_PRINT_SNAPSHOT_INVALID","Invalid frozen design");}
     }
     private Map<String,Object> row(UUID orderId) {
         var rows=jdbc.queryForList("SELECT * FROM order_custom_designs WHERE order_id=?",orderId);
