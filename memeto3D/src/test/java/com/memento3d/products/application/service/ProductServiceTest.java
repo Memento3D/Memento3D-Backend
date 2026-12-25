@@ -149,4 +149,18 @@ class ProductServiceTest {
         assertEquals(1, result.getTotalElements());
         assertEquals("Desk Sculpture 15cm", result.getContent().get(0).getName());
     }
+
+    @Test
+    @DisplayName("K2 — a new product needs a personal model only when the request says so")
+    void testCreateProductPersonalModelFlag() {
+        when(categoryRepository.findById(categoryId)).thenReturn(Optional.of(sampleCategory));
+        when(productRepository.save(any(Product.class))).thenAnswer(i -> i.getArgument(0));
+
+        CreateProductRequest request = CreateProductRequest.builder()
+                .categoryId(categoryId).name("Charm").price(new BigDecimal("50000")).build();
+
+        assertFalse(productService.createProduct(request).isRequiresPersonalModel());
+        request.setRequiresPersonalModel(true);
+        assertTrue(productService.createProduct(request).isRequiresPersonalModel());
+    }
 }

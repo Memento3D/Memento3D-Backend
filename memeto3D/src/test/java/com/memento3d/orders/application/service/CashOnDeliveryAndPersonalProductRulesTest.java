@@ -167,7 +167,7 @@ class CashOnDeliveryAndPersonalProductRulesTest {
             CartServiceImpl cartService = new CartServiceImpl(cartRepository,
                     mock(com.memento3d.cart.infrastructure.persistence.repository.CartItemRepository.class), productRepository);
             Product portrait = Product.builder().id(UUID.randomUUID()).name("Tượng Chân Dung")
-                    .price(new BigDecimal("350000")).active(true).availability(ProductAvailability.AVAILABLE).build();
+                    .price(new BigDecimal("350000")).active(true).requiresPersonalModel(true).availability(ProductAvailability.AVAILABLE).build();
             when(productRepository.findById(portrait.getId())).thenReturn(Optional.of(portrait));
 
             PersonalModelRequiredException ex = assertThrows(PersonalModelRequiredException.class, () ->

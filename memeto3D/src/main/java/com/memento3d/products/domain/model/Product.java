@@ -57,10 +57,10 @@ public class Product {
     @Builder.Default
     private boolean featured = false;
 
-    /** Printed from the customer's own 3D model: ordered through the custom print flow, never straight from the cart. */
+    /** Printed from the customer's own 3D model: ordered through the custom print flow, never straight from the cart. Off by default. */
     @Column(name = "requires_personal_model", nullable = false)
     @Builder.Default
-    private boolean requiresPersonalModel = true;
+    private boolean requiresPersonalModel = false;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "availability", nullable = false, length = 30)

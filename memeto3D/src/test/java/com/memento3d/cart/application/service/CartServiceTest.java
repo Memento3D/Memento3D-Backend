@@ -8,6 +8,7 @@ import com.memento3d.cart.domain.model.Cart;
 import com.memento3d.cart.domain.model.CartItem;
 import com.memento3d.cart.infrastructure.persistence.repository.CartItemRepository;
 import com.memento3d.cart.infrastructure.persistence.repository.CartRepository;
+import com.memento3d.products.domain.exception.PersonalModelRequiredException;
 import com.memento3d.products.domain.exception.ProductInactiveException;
 import com.memento3d.products.domain.model.Product;
 import com.memento3d.products.domain.model.ProductAvailability;
@@ -58,7 +59,6 @@ class CartServiceTest {
                 .name("Mini Keepsake")
                 .price(new BigDecimal("150000"))
                 .active(true)
-                .requiresPersonalModel(false)
                 .availability(ProductAvailability.AVAILABLE)
                 .build();
 
@@ -108,6 +108,23 @@ class CartServiceTest {
                 .build();
 
         assertThrows(ProductInactiveException.class, () -> cartService.addToCart(customerId, request));
+        verify(cartItemRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("K2 — a product marked as needing a personal model can't be added to the cart")
+    void testAddToCartPersonalProductWithoutModel() {
+        activeProduct.setRequiresPersonalModel(true);
+        when(productRepository.findById(activeProduct.getId())).thenReturn(Optional.of(activeProduct));
+
+        AddToCartRequest request = AddToCartRequest.builder()
+                .productId(activeProduct.getId())
+                .quantity(1)
+                .build();
+
+        PersonalModelRequiredException error = assertThrows(PersonalModelRequiredException.class,
+                () -> cartService.addToCart(customerId, request));
+        assertTrue(error.getMessage().contains(activeProduct.getName()));
         verify(cartItemRepository, never()).save(any());
     }
 

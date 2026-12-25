@@ -134,7 +134,7 @@ public class ProductServiceImpl implements ProductService {
                 .images(imagesJson)
                 .active(request.getActive() != null ? request.getActive() : true)
                 .featured(request.getFeatured() != null ? request.getFeatured() : false)
-                .requiresPersonalModel(request.getRequiresPersonalModel() == null || request.getRequiresPersonalModel())
+                .requiresPersonalModel(Boolean.TRUE.equals(request.getRequiresPersonalModel()))
                 .availability(request.getAvailability() != null ? request.getAvailability() : ProductAvailability.AVAILABLE)
                 .build();
 
