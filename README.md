@@ -1,226 +1,95 @@
-# Memento3D — Backend Service
+# Memento3D Backend
 
-[![Java 21](https://img.shields.io/badge/Java-21%20LTS-orange.svg)](https://openjdk.org/projects/jdk/21/)
-[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.x-brightgreen.svg)](https://spring.io/projects/spring-boot)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%2B-blue.svg)](https://postgresql.org/)
-[![Flyway](https://img.shields.io/badge/Flyway-V1--V15-red.svg)](https://flywaydb.org/)
-[![Redis](https://img.shields.io/badge/Redis-7.x-red.svg)](https://redis.io/)
-[![Kafka](https://img.shields.io/badge/Kafka-Event--Driven-black.svg)](https://kafka.apache.org/)
-[![VNPAY](https://img.shields.io/badge/VNPAY-Sandbox%20v2.1.0-blue.svg)](https://sandbox.vnpayment.vn/)
-[![OpenAPI](https://img.shields.io/badge/OpenAPI-3.0%20%2F%20Swagger-green.svg)](http://localhost:8080/swagger-ui/index.html)
+API trung tâm của Memento3D: tài khoản, scan và dựng 3D, tùy chỉnh mô hình, đơn hàng, thanh toán, kho vật liệu, máy in và quy trình in resin. Web và app chỉ gọi backend này; backend gọi tiếp dịch vụ AI, kho lưu trữ file và cổng thanh toán.
 
----
+Tài liệu chung của dự án (kiến trúc, nghiệp vụ, API, bảo mật, triển khai) nằm ở repo [Memento3D-Doc](https://github.com/Memento3D/Memento3D-Doc), thư mục `tai-lieu/`. README này chỉ ghi phần riêng của backend.
 
-## 📌 1. Tổng Quan (Overview)
+## Công nghệ
 
-**Memento3D Backend** là máy chủ trung tâm xử lý dữ liệu và điều phối nghiệp vụ cho toàn bộ hệ sinh thái **Memento3D** – nền tảng tạo mô hình 3D từ hình ảnh/video photogrammetry, thương mại điện tử sản phẩm in 3D cá nhân hóa và quản lý xưởng in thông minh (WMS). 
+- Java 17 trở lên (`pom.xml` đặt 17; image Docker build và chạy bằng Temurin 25), Spring Boot 4.1.1.
+- PostgreSQL + Flyway (migration V1 đến V32), Hibernate `ddl-auto: validate`.
+- Redis (giới hạn tần suất, cache, danh sách chặn token), Kafka (tùy chọn, tắt bằng `KAFKA_ENABLED=false`), SSE cho realtime.
+- Spring Security, JWT, OAuth2 Google. Spring Mail + Thymeleaf cho email.
+- Cloudinary và Backblaze B2 (qua AWS S3 SDK) để lưu ảnh và mô hình.
+- Cổng thanh toán VNPAY, MoMo, ZaloPay (sandbox) và tiền mặt khi nhận hàng.
 
-Dịch vụ được thiết kế theo mô hình **Domain-Driven Modular Monolith & Clean Architecture**, xây dựng trên nền tảng **Java 21 LTS** và **Spring Boot 4.1.x**, kết hợp với **PostgreSQL (Neon Cloud Serverless)**, **Redis 7**, **Apache Kafka**, và **Cloudinary**.
-
----
-
-## 🚀 2. Các Phân Hệ & Tính Năng Cốt Lõi
-
-### 🔐 2.1. Xác Thực Bảo Mật & 7 Tác Nhân (RBAC 7 Roles)
-- **Stateless JWT Dual-Token:** Access token ngắn hạn (15-60 phút) mã hóa HMAC-SHA256, kết hợp Refresh Token lưu database có mã hóa.
-- **Refresh Token Rotation (Family Detection):** Tự động hủy toàn bộ phiên làm việc (Token Family) nếu phát hiện hành vi tái sử dụng Refresh Token đã thu hồi.
-- **Redis Token Blacklist:** Đưa token vào danh sách đen tức thì khi người dùng đăng xuất hoặc đổi mật khẩu.
-- **Hệ thống 7 Vai Trò (7 Actors):**
-  - `ROLE_USER` / `ROLE_CUSTOMER`: Khách hàng mua sắm, đặt in 3D, quản lý phiên scan.
-  - `ROLE_MANAGER`: Quản lý vận hành xưởng, phê duyệt đơn hàng, xác nhận tiền mặt, phân bổ kho.
-  - `ROLE_ADMIN`: Quản trị viên cấp cao nhất, toàn quyền phân quyền và giám sát hệ thống.
-  - `ROLE_WAREHOUSE`: Thủ kho WMS, quản lý nhập/xuất kho vật liệu theo số lô.
-  - `ROLE_OPERATOR`: Kỹ thuật viên xưởng in, kiểm duyệt QC Gate, điều phối máy in 3D.
-  - `ROLE_PROVIDER`: Đối tác sản xuất gia công ngoài B2B.
-  - `ROLE_DRIVER`: Tài xế giao vận, quản lý trạng thái trực tuyến và xác nhận giao hàng.
-- **Google OAuth2 & OIDC:** Đăng nhập một chạm bằng Google Account, tự động liên kết tài khoản an toàn qua cookie bảo mật ngắn hạn.
-
-### 💳 2.2. Cổng Thanh Toán Đa Kênh (Payment Subsystem)
-- **VNPAY Sandbox (v2.1.0):**
-  - Tạo URL thanh toán an toàn với mã băm chữ ký kiểm tra **HMAC-SHA512**.
-  - Hỗ trợ thanh toán thẻ ATM nội địa (NCB...), Internet Banking và quét mã VNPAY-QR.
-  - Webhook IPN xử lý bất đồng bộ, đảm bảo tính Idempotent và cập nhật trạng thái đơn hàng tức thì.
-- **ZaloPay Sandbox:**
-  - Tích hợp ZaloPay API v2 với chữ ký bảo mật HMAC-SHA256 (`key1` tạo đơn, `key2` xác minh callback).
-- **Tiền mặt (CASH):**
-  - Hỗ trợ đơn hàng COD hoặc nhận hàng thanh toán tại xưởng, có luồng phê duyệt từ Quản lý / Tài xế.
-
-### 📧 2.3. Động Cơ Thông Báo Tự Động (Notifications Engine)
-- **Email Thông Báo Tự Động (Spring Mail + Thymeleaf):**
-  - Gửi email định dạng HTML chuyên nghiệp khi đơn hàng được xác nhận (`ORDER_CONFIRMED`), hoàn tất sản xuất (`ORDER_COMPLETED`), hoặc bắt đầu giao hàng (`ORDER_SHIPPED`).
-  - Gửi email đặt lại mật khẩu bảo mật (Password Reset) theo chuẩn NIST SP 800-63B.
-- **Server-Sent Events (SSE):**
-  - Kênh streaming sự kiện thời gian thực tới trình duyệt web: đẩy thông báo tức thì khi có biến động đơn hàng hoặc kiểm định hoàn tất.
-
-### 🧱 2.4. Quản Lý Vật Liệu & Kho Bãi WMS (F01 - F08)
-- **Material Catalog (F01):** Khai báo chủng loại vật liệu (`PLA`, `PETG`, `ABS`, `RESIN`, `TPU`), nhiệt độ đùn, bàn nhiệt, mật độ $g/cm^3$ và giá vốn theo gram ($VND/g$).
-- **Warehouse Management (F02):** Quản lý cơ sở kho vật lý với cơ chế **Deactivate Guard** (chặn vô hiệu hóa kho khi còn tồn kho hoặc đang giữ chỗ cho lệnh in).
-- **Double-Entry Inventory Ledger (F03 - F08):**
-  - Quản lý nhập kho (Goods Receipts) và xuất kho (Stock Issues) theo số lô/cuộn sợi.
-  - Công thức tính tồn khả dụng tức thì: $\text{Available} = \text{On-Hand} - \text{Reserved}$.
-  - Cơ chế khóa giữ nguyên liệu (`RESERVED`) khi đơn hàng được xác nhận và quyết toán hao hụt thực tế sau khi in xong.
-
-### 🚗 2.5. Quản Lý Đội Ngũ Giao Nhận (Driver Management)
-- **Trạng thái tài xế thời gian thực:** Cập nhật trạng thái (`ACTIVE`, `INACTIVE`, `BUSY`, `OFFLINE`).
-- **Phân công vận đơn:** Gán kiện hàng thành phẩm cho tài xế, theo dõi lộ trình và xác nhận ký nhận (Proof of Delivery).
-
-### ⚡ 2.6. Tối Ưu Hiệu Năng & Outbox Pattern
-- **SafePageRequest:** Tự động chuẩn hóa tham số phân trang (`page`, `size`), giới hạn `size <= 100` để ngăn ngừa tấn công DoS và tràn RAM.
-- **Triệt tiêu N+1 Query:** Tối ưu hóa truy vấn dữ liệu quan hệ với Hibernate `JOIN FETCH` và `@EntityGraph`.
-- **Redis Caching:** Cache danh mục sản phẩm (`product_categories`), cấu hình hệ thống và danh sách đen JWT.
-- **Transactional Outbox & Apache Kafka:** Ghi nhận sự kiện vào bảng `outbox_events` trong cùng database transaction, sau đó publish tới Kafka để đảm bảo tính nhất quán cuối cùng (Eventual Consistency).
-
----
-
-## 🏗️ 3. Cấu Trúc Mã Nguồn (Package-by-Domain Architecture)
+## Cấu trúc
 
 ```text
 Memento3D-Backend/
-├── README.md                                   # Tài liệu chính của Backend
-├── docker-compose.yml                          # Môi trường chạy PostgreSQL & Redis
-└── memeto3D/                                   # Mã nguồn chính Spring Boot
-    ├── pom.xml                                 # Maven dependencies & Plugins
-    ├── .env.example                            # Khai báo mẫu biến môi trường
-    ├── src/
-    │   ├── main/
-    │   │   ├── java/com/memento3d/             # Kiến trúc phân tách theo Bounded Context
-    │   │   │   ├── identity/                   # Xác thực, User, JWT, OAuth2, RBAC
-    │   │   │   ├── scans/                      # Quản lý phiên scan & Upload multipart
-    │   │   │   ├── quality/                    # Kiểm định chất lượng ảnh (QC Gate)
-    │   │   │   ├── reconstruction/             # Điều phối lệnh tái tạo 3D (SfM / MVS)
-    │   │   │   ├── models/                     # Quản lý file 3D (GLB/STL/OBJ) & đánh giá
-    │   │   │   ├── orders/                     # Đơn hàng in 3D, snapshot sản phẩm
-    │   │   │   ├── payment/                    # VNPAY Sandbox, ZaloPay, Webhooks
-    │   │   │   ├── warehouse/                  # Vật liệu F01, Cơ sở kho F02, Tồn kho F03-F08
-    │   │   │   ├── driver/                     # Trạng thái tài xế & điều phối giao nhận
-    │   │   │   ├── notification/               # Email Spring Mail, SSE realtime streaming
-    │   │   │   ├── operations/                 # Giám sát máy in 3D & Agent IoT
-    │   │   │   └── shared/                     # ApiResponse, GlobalExceptionHandler, Outbox, Redis
-    │   │   └── resources/
-    │   │       ├── application.yml             # Cấu hình Spring Boot trung tâm
-    │   │       ├── db/migration/               # Flyway Migrations (V1 -> V15)
-    │   │       └── templates/email/            # Giao diện Email HTML (Thymeleaf templates)
-    │   └── test/                               # Bộ kiểm thử Unit & Integration Tests
+├── .env.example                Mẫu biến môi trường
+└── memeto3D/                   Dự án Maven (tên thư mục giữ nguyên chính tả cũ)
+    ├── Dockerfile              Build Maven + chạy JRE, user không phải root
+    ├── docker-compose.yml      Postgres (cổng 5431), Redis (6379), backend
+    ├── doc/                    Tài liệu chuyên sâu theo tính năng (xem bên dưới)
+    ├── scripts/                Script PowerShell bảo trì (migration custom print, B2, catalog)
+    └── src/
+        ├── main/java/com/memento3d/<module>/{api,application,domain,infrastructure}
+        ├── main/resources/application.yml
+        ├── main/resources/db/migration/V*.sql
+        ├── main/resources/templates/        Template email
+        └── test/java/com/memento3d/...      Test, chia theo module
 ```
 
----
+Các module: `identity`, `address`, `scans`, `quality`, `reconstruction`, `models`, `modelreview`, `customization`, `assets`, `products`, `cart`, `pricing`, `quotation`, `orders`, `payment`, `entitlement`, `printjob`, `printers`, `material`, `warehouse`, `inventory`, `notification`, `analytics`, `admin`, `operations`, `shared`. Trách nhiệm từng module xem tài liệu Kiến trúc.
 
-## 🛠️ 4. Cấu Hình Biến Môi Trường (Environment Variables)
+## Chạy ở máy dev
 
-Tạo file `.env` tại thư mục `Memento3D-Backend/memeto3D/` dựa trên mẫu `.env.example`:
-
-```env
-# Server
-PORT=8080
-
-# Database (PostgreSQL / Neon Cloud Serverless)
-DB_HOST=ep-cool-butterfly-123456.us-east-2.aws.neon.tech
-DB_PORT=5432
-DB_NAME=memeto3d
-DB_USERNAME=your_db_username
-DB_PASSWORD=your_db_password
-
-# Redis In-Memory Cache
-REDIS_HOST=localhost
-REDIS_PORT=6379
-REDIS_TIMEOUT=2000ms
-
-# JWT Security
-JWT_SECRET=your-256-bit-secret-key-at-least-32-characters-long
-JWT_EXPIRATION=3600000
-
-# Cloudinary Storage
-CLOUDINARY_CLOUD_NAME=your_cloud_name
-CLOUDINARY_API_KEY=your_api_key
-CLOUDINARY_API_SECRET=your_api_secret
-
-# VNPAY Sandbox (v2.1.0)
-VNPAY_TMN_CODE=YOUR_VNPAY_TMN_CODE
-VNPAY_HASH_SECRET=YOUR_VNPAY_HASH_SECRET
-VNPAY_PAYMENT_URL=https://sandbox.vnpayment.vn/paymentv2/vpcpay.html
-VNPAY_RETURN_URL=http://localhost:5173/payment/vnpay/return
-VNPAY_IPN_URL=http://localhost:8080/api/v1/payments/vnpay/ipn
-
-# ZaloPay Sandbox
-ZALOPAY_APP_ID=2554
-ZALOPAY_KEY1=your_key_1
-ZALOPAY_KEY2=your_key_2
-ZALOPAY_ENDPOINT=https://sb-openapi.zalopay.vn/v2/create
-
-# Spring Mail (SMTP Email Notifications)
-SPRING_MAIL_HOST=smtp.gmail.com
-SPRING_MAIL_PORT=587
-SPRING_MAIL_USERNAME=your_email@gmail.com
-SPRING_MAIL_PASSWORD=your_app_password
-```
-
----
-
-## 🚦 5. Hướng Dẫn Khởi Chạy Dự Án
-
-### Yêu cầu hệ thống:
-- **Java**: OpenJDK 21 LTS (hoặc 17 LTS)
-- **Maven**: 3.9+ (hoặc dùng `.\mvnw` đi kèm)
-- **PostgreSQL**: 16+ (hoặc Neon Serverless)
-- **Redis**: 7.x
-
-### Khởi chạy môi trường Local:
-```powershell
-cd Memento3D-Backend\memeto3D
-
-# 1. Compile mã nguồn và bỏ qua test
-.\mvnw clean compile -DskipTests
-
-# 2. Khởi chạy máy chủ Spring Boot
-.\mvnw spring-boot:run
-```
-
-Sau khi khởi chạy thành công:
-- **REST API Base URL:** `http://localhost:8080/api/v1`
-- **Swagger Interactive API:** `http://localhost:8080/swagger-ui/index.html`
-- **OpenAPI Schema (JSON):** `http://localhost:8080/v3/api-docs`
-
----
-
-## 📡 6. Bảng Tra Cứu API Endpoints Tiêu Biểu
-
-| Nhóm Phân Hệ | Phương Thức | Đường Dẫn Endpoint | Phân Quyền Yêu Cầu | Mục Đích Nghiệp Vụ |
-|---|:---:|---|---|---|
-| **Identity** | `POST` | `/api/v1/auth/register` | Public | Đăng ký tài khoản khách hàng mới |
-| **Identity** | `POST` | `/api/v1/auth/login` | Public | Đăng nhập nhận JWT Token đa cổng |
-| **Identity** | `POST` | `/api/v1/auth/refresh` | Public | Cấp mới Access Token qua Rotation |
-| **Identity** | `POST` | `/api/v1/auth/logout` | Authenticated | Đăng xuất & thêm token vào Redis Blacklist |
-| **Materials** | `GET`, `POST` | `/api/v1/materials` | `MANAGER`, `OPERATOR`, `ADMIN` | Quản lý danh mục vật liệu in 3D (F01) |
-| **Warehouses** | `GET`, `POST` | `/api/v1/warehouses` | `MANAGER`, `WAREHOUSE`, `ADMIN` | Quản lý cơ sở kho & Deactivate Guard (F02) |
-| **Inventory** | `POST` | `/api/v1/inventory/receipts` | `WAREHOUSE`, `MANAGER` | Nhập kho nguyên vật liệu theo số lô (F04) |
-| **Inventory** | `POST` | `/api/v1/inventory/issues` | `WAREHOUSE`, `MANAGER` | Xuất kho sản xuất / hao hụt (F05) |
-| **Products** | `GET`, `POST` | `/api/v1/products` | Public (`GET`), `MANAGER` (`POST`) | Danh mục sản phẩm in 3D thương phẩm |
-| **Categories** | `GET` | `/api/v1/product-categories` | Public (Redis Cached) | 10 ngành hàng sản phẩm in 3D |
-| **Orders** | `POST` | `/api/v1/orders` | `ROLE_USER` / Customer | Khởi tạo đơn hàng in 3D cá nhân hóa |
-| **Orders** | `GET`, `PUT` | `/api/v1/orders/{id}` | Authenticated | Truy vấn và cập nhật trạng thái đơn hàng |
-| **VNPAY** | `POST` | `/api/v1/payments/vnpay/create` | `ROLE_USER` / Customer | Sinh URL thanh toán VNPAY Sandbox |
-| **VNPAY** | `GET` | `/api/v1/payments/vnpay/ipn` | VNPAY Gateway | Tiếp nhận Webhook IPN đối soát giao dịch |
-| **Driver** | `GET`, `PUT` | `/api/v1/driver/status` | `ROLE_DRIVER` | Quản lý trạng thái trực tuyến của tài xế |
-| **Driver** | `GET` | `/api/v1/driver/deliveries` | `ROLE_DRIVER` | Danh sách kiện hàng đang phụ trách giao |
-| **Notifications** | `GET` | `/api/v1/notifications/stream` | Authenticated | Luồng Server-Sent Events (SSE) thời gian thực |
-| **Scans** | `POST` | `/api/v1/scans` | `ROLE_USER` / Customer | Khởi tạo phiên scan photogrammetry mới |
-| **Uploads** | `POST` | `/api/v1/uploads/{id}/chunks/{idx}` | `ROLE_USER` / Customer | Tải lên từng chunk file ảnh/video nặng |
-
----
-
-## 🧪 7. Kiểm Thử & Đo Độ Phủ Code (Testing & JaCoCo)
+Yêu cầu: JDK 17+, Docker. Không cần cài Maven.
 
 ```powershell
-cd Memento3D-Backend\memeto3D
-
-# Chạy toàn bộ Unit & Integration Tests
-.\mvnw test
+cd memeto3D
+docker compose up -d postgres redis
+Copy-Item ..\.env.example .env      # rồi sửa theo hướng dẫn bên dưới
+.\mvnw.cmd spring-boot:run          # macOS/Linux: ./mvnw spring-boot:run
 ```
 
-Mở báo cáo độ phủ mã nguồn: `target/site/jacoco/index.html` trên trình duyệt để kiểm tra tỷ lệ Line & Branch coverage.
+Tối thiểu trong `.env` khi dev:
 
----
+```properties
+SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5431/<POSTGRES_DB>?sslmode=disable
+SPRING_DATASOURCE_USERNAME=<POSTGRES_USER>
+SPRING_DATASOURCE_PASSWORD=<POSTGRES_PASSWORD>
+JWT_SECRET=<openssl rand -hex 32>
+KAFKA_ENABLED=false
+APP_FRONTEND_URL=http://localhost:5173
+```
 
-## 👥 8. Đội Ngũ Phát Triển & Bản Quyền
-- **Technical Lead & Backend Architect:** Lê Tuấn Kiệt ([KietLT33](https://github.com/KietLT33))
-- Dự án được bảo vệ bản quyền bởi **Memento3D Engineering Team**.
+- Swagger: `http://localhost:8080/swagger-ui.html`.
+- Backend tự đọc `./.env` và `./memeto3D/.env`. **Không** để file này trỏ vào database production khi chạy ở máy: Flyway sẽ chạy migration lên database đó.
+- Chưa cấu hình `MAIL_HOST` thì link xác thực email và đặt lại mật khẩu được in ra log.
+- `SEED_DEMO_DATA=true` tạo dữ liệu và tài khoản demo cho từng vai trò (xem `shared/config/InventoryDataSeeder.java`). Chỉ dùng với database local.
+- Không có GPU: bật `AI_MOCK_ENABLED=true` và `AI_MOCK_OUTPUT_ID=<id một model_outputs có sẵn>` để giả lập dựng 3D.
+
+Hướng dẫn đầy đủ (web, app, AI, lỗi thường gặp): tài liệu `06-cai-dat-moi-truong-dev.md`. Danh sách biến: `07-bien-moi-truong.md`.
+
+## Kiểm thử
+
+```powershell
+cd memeto3D
+.\mvnw.cmd test        # unit + integration test trên H2, không cần Postgres
+.\mvnw.cmd verify      # thêm báo cáo JaCoCo tại target/site/jacoco/index.html
+```
+
+Test dùng H2 và tắt Flyway, nên migration mới phải được thử trên Postgres thật trước khi merge.
+
+## Quy tắc nghiệp vụ quan trọng
+
+Tóm tắt, chi tiết trong tài liệu `03-nghiep-vu-don-hang-thanh-toan.md`:
+
+- Ba loại đơn: giỏ hàng, custom print (từ mô hình của khách, xưởng báo giá), chế tác từ scan (cần `quoteId`).
+- Sản phẩm có `requires_personal_model = true` (mặc định từ V32) không mua được qua giỏ hàng.
+- Đơn chỉ được xác nhận khi đã thanh toán, hoặc là đơn COD còn giao dịch tiền mặt mở; đơn COD phải xác nhận thu tiền trước khi chuyển `DELIVERED`/`COMPLETED`; không hủy riêng giao dịch tiền mặt.
+- Đơn chưa thanh toán quá 24 giờ bị hủy tự động.
+
+## Triển khai
+
+- Hiện tại: Render build từ `memeto3D/Dockerfile`, database Neon, Redis Upstash.
+- Phương án một VPS bằng Docker Compose: repo `Memento3D-Devops`, thư mục `vps/`.
+- Biến bắt buộc ở môi trường thật: `JWT_SECRET`, thông tin database, `MAIL_*`, `APP_FRONTEND_URL`, `CORS_ALLOWED_ORIGINS`, `OAUTH2_REDIRECT_URI`. Luôn để `SEED_DEMO_DATA=false`.
+
+Chi tiết: tài liệu `10-trien-khai.md` và `09-bao-mat.md`.
+
+## Tài liệu chuyên sâu trong repo
+
+`memeto3D/doc/` giữ các ghi chú kỹ thuật theo tính năng, viết lúc làm tính năng đó (xem [memeto3D/doc/README.md](memeto3D/doc/README.md)). Khi có mâu thuẫn với code, code và tài liệu chung là nguồn đúng.

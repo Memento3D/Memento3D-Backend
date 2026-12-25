@@ -31,6 +31,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -68,6 +69,15 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
         if (existingSuccess.isPresent() || order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.SUCCESS) {
             log.warn("Attempted to initiate VNPAY payment for already paid order {}", order.getId());
             throw new PaymentAlreadyPaidException("Đơn hàng này đã được thanh toán.");
+        }
+
+        // 2b. A new attempt supersedes every other open attempt for this order (the order row is locked by
+        //     validateOrderForPayment), so the customer cannot pay through two links at once.
+        for (PaymentTransaction open : transactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING)) {
+            open.markCancelled("Superseded by a new payment attempt");
+            transactionRepository.save(open);
+            publishPaymentStatusEvent(open);
+            log.info("Cancelled superseded pending payment transaction ID={} for order ID={}", open.getId(), order.getId());
         }
 
         // 3. Amount is server-authoritative from Order.totalPrice (NEVER trusted from client)

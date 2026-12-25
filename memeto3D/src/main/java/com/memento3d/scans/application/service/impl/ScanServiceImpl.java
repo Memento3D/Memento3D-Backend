@@ -22,7 +22,9 @@ import com.memento3d.scans.domain.model.ScanStatus;
 import com.memento3d.identity.domain.model.User;
 import com.memento3d.assets.domain.exception.FileSizeExceededException;
 import com.memento3d.assets.domain.exception.InvalidFileFormatException;
+import com.memento3d.shared.exception.BusinessException;
 import com.memento3d.shared.exception.ResourceNotFoundException;
+import org.springframework.http.HttpStatus;
 import com.memento3d.scans.domain.exception.ScanConflictException;
 import com.memento3d.assets.domain.exception.StorageQuotaExceededException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -38,6 +40,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
 import com.memento3d.assets.infrastructure.storage.CloudinaryStorageService;
 import com.memento3d.scans.application.service.ScanAccessGuard;
@@ -61,21 +65,20 @@ public class ScanServiceImpl implements ScanService {
     /** Maximum allowed image size per FR-030 (20 MB). */
     private static final long MAX_IMAGE_BYTES = 20L * 1024 * 1024;
 
-    /** Accepted MIME types — mirrors FR-028 (jpg/jpeg/png). */
-    private static final Set<String> ALLOWED_MIME_TYPES = Set.of(
-            "image/jpeg", "image/jpg", "image/png");
+    /** Maximum allowed video size (2 GB); larger files must use chunked upload. */
+    private static final long MAX_VIDEO_BYTES = 2L * 1024 * 1024 * 1024;
 
-    /** Accepted file extensions (lowercased). */
-    private static final Set<String> ALLOWED_EXTENSIONS = Set.of("jpg", "jpeg", "png");
+    /** Storage quota (10 GB) assumed for a user whose quota is unset; matches the users.storage_quota_bytes default. */
+    private static final long DEFAULT_STORAGE_QUOTA_BYTES = 10L * 1024 * 1024 * 1024;
 
     // ---- repositories & services ----
     private final ScanRepository scanRepository;
     private final UserRepository userRepository;
     private final ScanImageRepository scanImageRepository;
-    private final com.memento3d.scans.infrastructure.persistence.repository.ScanVideoRepository scanVideoRepository;
-    private final com.memento3d.quality.infrastructure.persistence.repository.QualityCheckRunRepository qualityCheckRunRepository;
+    private final ScanVideoRepository scanVideoRepository;
+    private final QualityCheckRunRepository qualityCheckRunRepository;
     private final CloudinaryStorageService cloudinaryStorageService;
-    private final com.memento3d.scans.application.service.ScanStatusCacheService scanStatusCacheService;
+    private final ScanStatusCacheService scanStatusCacheService;
     private final ScanAccessGuard scanAccessGuard;
     private final com.memento3d.assets.application.validator.FileSecurityValidator fileSecurityValidator;
 
@@ -106,8 +109,8 @@ public class ScanServiceImpl implements ScanService {
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + userId));
 
-        long storageUsed = user.getStorageUsedBytes() != null ? user.getStorageUsedBytes() : 0L;
-        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
+        long storageUsed = user.storageUsedOrZero();
+        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : DEFAULT_STORAGE_QUOTA_BYTES;
 
         // Check storage quota: users.storage_used_bytes < users.storage_quota_bytes
         if (storageUsed >= storageQuota) {
@@ -394,7 +397,7 @@ public class ScanServiceImpl implements ScanService {
         if (page < 1) throw new IllegalArgumentException("Page must be at least 1");
         if (limit < 1 || limit > 100) throw new IllegalArgumentException("Limit must be between 1 and 100");
 
-        Scan scan = scanRepository.findByIdForUpdate(scanId)
+        Scan scan = scanRepository.findByIdAndDeletedAtIsNull(scanId)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "Scan not found with ID: " + scanId
                 ));
@@ -472,11 +475,7 @@ public class ScanServiceImpl implements ScanService {
         }
 
         // 5. File format and magic bytes security validation
-        if (fileSecurityValidator != null) {
-            fileSecurityValidator.validateImageFile(file);
-        } else {
-            validateFileFormat(file);
-        }
+        fileSecurityValidator.validateImageFile(file);
 
         // 6. File size validation (≤ 20 MB)
         if (file.getSize() > MAX_IMAGE_BYTES) {
@@ -485,10 +484,9 @@ public class ScanServiceImpl implements ScanService {
         }
 
         // 7. Quota check — must have room before accepting the bytes
-        User user = userRepository.findById(currentUserId)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
-        long storageUsed  = user.getStorageUsedBytes()  != null ? user.getStorageUsedBytes()  : 0L;
-        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
+        User user = requireScanOwner(scan);
+        long storageUsed  = user.storageUsedOrZero();
+        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : DEFAULT_STORAGE_QUOTA_BYTES;
         if (storageUsed + file.getSize() > storageQuota) {
             log.warn("Quota exceeded for user {}: used={}, quota={}, incoming={}",
                     currentUserId, storageUsed, storageQuota, file.getSize());
@@ -509,25 +507,9 @@ public class ScanServiceImpl implements ScanService {
 
         // 10. Determine sanitized format from original filename
         String rawFilename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown";
-        String originalFilename = fileSecurityValidator != null 
-                ? fileSecurityValidator.sanitizeFilename(rawFilename) 
-                : rawFilename;
+        String originalFilename = fileSecurityValidator.sanitizeFilename(rawFilename);
         String ext = extractExtension(originalFilename);
 
-//        // 11. Simulate storage persistence.
-//        //     In production this would delegate to a StorageService (S3 / MinIO).
-//        //     The storage_path convention follows /{user_id}/{scan_id}/{uuid}.{ext}
-//        UUID imageId = UUID.randomUUID();
-//        String storagePath = "/" + currentUserId + "/" + scanId + "/" + imageId + "." + ext;
-//
-//        // 12. Read file bytes (needed for hash/metadata in production; kept simple here)
-//        byte[] bytes;
-//        try {
-//            bytes = file.getBytes();
-//        } catch (IOException e) {
-//            log.error("Failed to read uploaded file bytes for scan {}: {}", scanId, e.getMessage());
-//            throw new InvalidFileFormatException("Failed to read file: " + e.getMessage());
-//        }
         // 11. Generate image ID
         UUID imageId = UUID.randomUUID();
         UUID ownerId = scan.getUser().getId();
@@ -557,64 +539,101 @@ public class ScanServiceImpl implements ScanService {
         Number width = (Number) uploadResult.get("width");
         Number height = (Number) uploadResult.get("height");
 
-        if (assetId == null || publicId == null) {
-            throw new IllegalStateException(
-                    "Cloudinary returned incomplete upload metadata"
-            );
+        // The asset now exists on Cloudinary but is not yet referenced by the database. If anything below fails the
+        // transaction rolls back and the asset would be orphaned, so it is deleted as a compensating action.
+        try {
+            if (assetId == null || publicId == null) {
+                throw new IllegalStateException(
+                        "Cloudinary returned incomplete upload metadata"
+                );
+            }
+
+            // 13. Reserve quota atomically (check + increment in one UPDATE) so concurrent uploads cannot
+            //     overshoot the quota or lose each other's increment.
+            if (userRepository.tryReserveStorage(ownerId, file.getSize()) == 0) {
+                log.warn("Quota exceeded for user {} while reserving {} bytes", ownerId, file.getSize());
+                throw new StorageQuotaExceededException("Xoá scan cũ để tiếp tục");
+            }
+
+            // 14. Persist ScanImage record
+            ScanImage image = ScanImage.builder()
+                    .id(imageId)
+                    .scan(scan)
+                    .originalFilename(originalFilename)
+
+                    // Cloudinary storage
+                    .storagePath(publicId)
+                    .cloudinaryAssetId(assetId)
+                    .cloudinaryPublicId(publicId)
+
+                    // Image metadata
+                    .thumbnailPath(null)          // generated asynchronously by a background job
+                    .fileSizeBytes(file.getSize())
+                    .mimeType(file.getContentType())
+                    .width(width != null ? width.intValue() : null)
+                    .height(height != null ? height.intValue() : null)
+                    .format(ext)
+
+                    // Existing business logic
+                    .sortOrder(nextSortOrder)
+                    .viewHint(viewHint)
+                    .uploadStatus(ScanImageUploadStatus.uploaded)
+                    .isExcluded(false)
+                    .needsQualityCheck(priorQcExists)
+                    .build();
+            entityManager.persist(image);
+            entityManager.flush();
+
+            // 15. Update scan counters and set the scan status to 'uploaded'
+            // Upload Cloudinary và lưu ScanImage đã thành công.
+            // uploaded chỉ thể hiện đã có input, không có nghĩa đã vượt qua QC.
+            scan.setFileCount(scan.getFileCount() + 1);
+            scan.setTotalSizeBytes(scan.getTotalSizeBytes() + file.getSize());
+            scan.setStatus(ScanStatus.uploaded);
+            scan.setUpdatedAt(Instant.now());
+            scanRepository.saveAndFlush(scan);
+
+            log.info("Image {} added to scan {} (sort_order={}, needsQC={})",
+                    imageId, scanId, nextSortOrder, priorQcExists);
+
+            return ScanImageUploadResponse.builder()
+                    .image(ScanImageResponse.fromEntity(image))
+                    .scanFileCount(scan.getFileCount())
+                    .scanTotalSizeBytes(scan.getTotalSizeBytes())
+                    .build();
+        } catch (RuntimeException e) {
+            deleteOrphanedAssetQuietly(publicId, scanId);
+            throw e;
         }
+    }
 
-        // 13. Persist ScanImage record
-        ScanImage image = ScanImage.builder()
-                .id(imageId)
-                .scan(scan)
-                .originalFilename(originalFilename)
+    /** Deletes the Cloudinary image after the surrounding transaction commits (immediately if there is none). */
+    private void deleteAssetAfterCommit(String publicId, UUID scanId) {
+        if (publicId == null) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    deleteOrphanedAssetQuietly(publicId, scanId);
+                }
+            });
+        } else {
+            deleteOrphanedAssetQuietly(publicId, scanId);
+        }
+    }
 
-                // Cloudinary storage
-                .storagePath(publicId)
-                .cloudinaryAssetId(assetId)
-                .cloudinaryPublicId(publicId)
-
-//                .storagePath(storagePath)
-                // Image metadata
-                .thumbnailPath(null)          // generated asynchronously by a background job
-                .fileSizeBytes(file.getSize())
-                .mimeType(file.getContentType())
-                .width(width != null ? width.intValue() : null)
-                .height(height != null ? height.intValue() : null)
-                .format(ext)
-
-                // Existing business logic
-                .sortOrder(nextSortOrder)
-                .viewHint(viewHint)
-                .uploadStatus(ScanImageUploadStatus.uploaded)
-                .isExcluded(false)
-                .needsQualityCheck(priorQcExists)
-                .build();
-        entityManager.persist(image);
-        entityManager.flush();
-//        scanImageRepository.saveAndFlush(image);
-
-        // 14. Update scan counters and promote status to 'uploading' if still draft
-        // Upload Cloudinary và lưu ScanImage đã thành công.
-        // uploaded chỉ thể hiện đã có input, không có nghĩa đã vượt qua QC.
-        scan.setFileCount(scan.getFileCount() + 1);
-        scan.setTotalSizeBytes(scan.getTotalSizeBytes() + file.getSize());
-        scan.setStatus(ScanStatus.uploaded);
-        scan.setUpdatedAt(Instant.now());
-        scanRepository.saveAndFlush(scan);
-
-        // 15. Update user quota
-        user.setStorageUsedBytes(storageUsed + file.getSize());
-        userRepository.saveAndFlush(user);
-
-        log.info("Image {} added to scan {} (sort_order={}, needsQC={})",
-                imageId, scanId, nextSortOrder, priorQcExists);
-
-        return ScanImageUploadResponse.builder()
-                .image(ScanImageResponse.fromEntity(image))
-                .scanFileCount(scan.getFileCount())
-                .scanTotalSizeBytes(scan.getTotalSizeBytes())
-                .build();
+    /** Best-effort removal of a Cloudinary image that is no longer (or never became) referenced by the database. */
+    private void deleteOrphanedAssetQuietly(String publicId, UUID scanId) {
+        if (publicId == null) {
+            return;
+        }
+        try {
+            cloudinaryStorageService.deleteAsset(publicId, "image");
+        } catch (IOException | RuntimeException ex) {
+            log.error("Could not remove orphaned Cloudinary asset '{}' for scan {}: {}", publicId, scanId, ex.getMessage());
+        }
     }
 
     @Override
@@ -645,66 +664,24 @@ public class ScanServiceImpl implements ScanService {
         }
 
         // File format validation (mp4, mov, avi)
-        String originalFilename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown";
-        String ext = extractExtension(originalFilename).toLowerCase();
+        String ext = extractExtension(file.getOriginalFilename() != null ? file.getOriginalFilename() : "unknown");
         if (!Set.of("mp4", "mov", "avi").contains(ext)) {
             throw new InvalidFileFormatException("File format not supported. Must be mp4, mov, or avi.");
         }
 
         // File size validation (<= 2GB)
-        long MAX_VIDEO_BYTES = 2L * 1024 * 1024 * 1024;
+
         if (file.getSize() > MAX_VIDEO_BYTES) {
             throw new FileSizeExceededException("File exceeds the 2GB limit. Please use chunked upload.");
         }
 
-        // Quota check
-//        User user = userRepository.findById(currentUserId)
-//                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
-        User user = scan.getUser();
-        long storageUsed  = user.getStorageUsedBytes()  != null ? user.getStorageUsedBytes()  : 0L;
-        long storageQuota = user.getStorageQuotaBytes() != null ? user.getStorageQuotaBytes() : 10737418240L;
-        if (storageUsed + file.getSize() > storageQuota) {
-            throw new StorageQuotaExceededException("Xoá scan cũ để tiếp tục");
-        }
-
-        // Simulate storage persistence
-        UUID videoId = UUID.randomUUID();
-        String storagePath = "/" + currentUserId + "/" + scanId + "/" + videoId + "." + ext;
-
-        // Persist ScanVideo record
-        com.memento3d.scans.domain.model.ScanVideo video = com.memento3d.scans.domain.model.ScanVideo.builder()
-                .id(videoId)
-                .scan(scan)
-                .originalFilename(originalFilename)
-                .storagePath(storagePath)
-                .fileSizeBytes(file.getSize())
-                .mimeType(file.getContentType())
-                .format(ext)
-                .build();
-        
-        scanVideoRepository.saveAndFlush(video);
-
-        // Update scan counters and status
-        scan.setFileCount(scan.getFileCount() + 1);
-        scan.setTotalSizeBytes(scan.getTotalSizeBytes() + file.getSize());
-        scan.setStatus(ScanStatus.uploaded);
-        scan.setUpdatedAt(Instant.now());
-        scanRepository.saveAndFlush(scan);
-
-        // Update user quota
-        user.setStorageUsedBytes(storageUsed + file.getSize());
-        userRepository.saveAndFlush(user);
-
-        return com.memento3d.assets.api.response.ScanVideoUploadResponse.builder()
-                .id(video.getId())
-                .scanId(scan.getId())
-                .originalFilename(video.getOriginalFilename())
-                .storagePath(video.getStoragePath())
-                .fileSizeBytes(video.getFileSizeBytes())
-                .mimeType(video.getMimeType())
-                .format(video.getFormat())
-                .createdAt(video.getCreatedAt())
-                .build();
+        // There is no video storage backend yet (MediaStoragePort only handles images/GLB/avatars). The previous
+        // implementation discarded the file, stored a made-up path and still charged the user's quota, so the
+        // upload is rejected until real storage exists. Nothing is persisted and no quota is consumed.
+        throw new BusinessException(
+                HttpStatus.NOT_IMPLEMENTED,
+                "VIDEO_STORAGE_NOT_AVAILABLE",
+                "Video upload is not available yet.");
     }
 
     @Override
@@ -717,7 +694,7 @@ public class ScanServiceImpl implements ScanService {
 
         enforceOwnership(scan, currentUserId, currentUserRole, scanId);
 
-        com.memento3d.scans.domain.model.ScanVideo video = scanVideoRepository.findFirstByScanIdAndDeletedAtIsNullOrderByCreatedAtDesc(scanId)
+        ScanVideo video = scanVideoRepository.findFirstByScanIdAndDeletedAtIsNullOrderByCreatedAtDesc(scanId)
                 .orElseThrow(() -> new ResourceNotFoundException("Video not found for scan ID: " + scanId));
 
         String resolution = null;
@@ -778,6 +755,7 @@ public class ScanServiceImpl implements ScanService {
 
         // 6. Capture size before deletion for quota update
         long imageSizeBytes = image.getFileSizeBytes();
+        String cloudinaryPublicId = image.getCloudinaryPublicId();
 
         // 7. Hard-delete the image (not soft-delete, as per spec)
         // Cascade constraints will automatically delete related image_quality_results
@@ -794,11 +772,11 @@ public class ScanServiceImpl implements ScanService {
         scanRepository.saveAndFlush(scan);
 
         // 9. Update user quota (release storage)
-        User user = userRepository.findById(currentUserId)
-                .orElseThrow(() -> new ResourceNotFoundException("User not found with ID: " + currentUserId));
-        long currentStorageUsed = user.getStorageUsedBytes() != null ? user.getStorageUsedBytes() : 0L;
-        user.setStorageUsedBytes(Math.max(0L, currentStorageUsed - imageSizeBytes));
-        userRepository.saveAndFlush(user);
+        userRepository.releaseStorage(requireScanOwner(scan).getId(), imageSizeBytes);
+
+        // 10. Remove the Cloudinary asset only once the database change is committed, so a rollback never leaves
+        //     a row that points at a file we already destroyed.
+        deleteAssetAfterCommit(cloudinaryPublicId, scanId);
 
         log.info("Successfully deleted image {} from scan {}, freed {} bytes, new file_count: {}",
                 imageId, scanId, imageSizeBytes, newFileCount);
@@ -904,12 +882,6 @@ public class ScanServiceImpl implements ScanService {
      * current user does not own the scan and is not admin/operator.
      */
     private void enforceOwnership(Scan scan, UUID currentUserId, Role currentUserRole, UUID scanId) {
-//        boolean isPrivileged = currentUserRole == Role.ROLE_ADMIN || currentUserRole == Role.ROLE_OPERATOR;
-//        if (!isPrivileged && (scan.getUser() == null || !scan.getUser().getId().equals(currentUserId))) {
-//            log.warn("Access denied for user {} to scan {} owned by {}",
-//                    currentUserId, scanId, scan.getUser() != null ? scan.getUser().getId() : null);
-//            throw new ResourceNotFoundException("Scan not found with ID: " + scanId);
-//        }
         scanAccessGuard.requireAccess(
                 scan,
                 currentUserId,
@@ -917,19 +889,16 @@ public class ScanServiceImpl implements ScanService {
         );
     }
 
-    /** Validates MIME type and file extension against allowed image formats. */
-    private void validateFileFormat(MultipartFile file) {
-        String mime = file.getContentType();
-        if (mime == null || !ALLOWED_MIME_TYPES.contains(mime.toLowerCase())) {
-            throw new InvalidFileFormatException(
-                    "Unsupported file type '" + mime + "'. Allowed: image/jpeg, image/png");
+    /**
+     * Storage quota is always accounted against the scan's owner, never the caller
+     * (an admin/operator acting on someone else's scan must not touch their own quota).
+     */
+    private User requireScanOwner(Scan scan) {
+        User owner = scan.getUser();
+        if (owner == null) {
+            throw new ResourceNotFoundException("Owner not found for scan ID: " + scan.getId());
         }
-        String ext = extractExtension(
-                file.getOriginalFilename() != null ? file.getOriginalFilename() : "");
-        if (!ALLOWED_EXTENSIONS.contains(ext)) {
-            throw new InvalidFileFormatException(
-                    "Unsupported file extension '." + ext + "'. Allowed: jpg, jpeg, png");
-        }
+        return owner;
     }
 
     /** Extracts lowercased file extension from filename, returns empty string if none. */
@@ -1007,7 +976,7 @@ public class ScanServiceImpl implements ScanService {
             throw new ScanConflictException("Cannot delete video while scan is processing");
         }
 
-        com.memento3d.scans.domain.model.ScanVideo video = scanVideoRepository
+        ScanVideo video = scanVideoRepository
                 .findFirstByScanIdAndDeletedAtIsNullOrderByCreatedAtDesc(scanId)
                 .orElseThrow(() -> new ResourceNotFoundException("Video not found for scan ID: " + scanId));
 
@@ -1022,8 +991,7 @@ public class ScanServiceImpl implements ScanService {
 
         User user = scan.getUser();
         if (user != null) {
-            user.setStorageUsedBytes(Math.max(0, user.getStorageUsedBytes() - videoSize));
-            userRepository.save(user);
+            userRepository.releaseStorage(user.getId(), videoSize);
         }
     }
 
@@ -1040,37 +1008,12 @@ public class ScanServiceImpl implements ScanService {
             throw new ScanConflictException("Scan is currently processing reconstruction");
         }
 
-        List<com.memento3d.quality.domain.model.QualityCheckRun> existingRuns =
-                qualityCheckRunRepository.findByScanIdOrderByRunNumberDesc(scanId);
-        int nextRunNumber = existingRuns.isEmpty() ? 1 : existingRuns.get(0).getRunNumber() + 1;
-
-        int totalImages = scan.getFileCount() != null ? scan.getFileCount() : 0;
-        int passedImages = totalImages;
-
-        com.memento3d.quality.domain.model.QualityCheckRun run = com.memento3d.quality.domain.model.QualityCheckRun.builder()
-                .scan(scan)
-                .runNumber(nextRunNumber)
-                .algoVersion("v2.0-engine")
-                .status("completed")
-                .totalImages(totalImages)
-                .passedImages(passedImages)
-                .failedImages(0)
-                .overallScore(java.math.BigDecimal.valueOf(90.0))
-                .scoreCategory("green")
-                .processingTimeMs(850)
-                .startedAt(Instant.now().minusSeconds(1))
-                .completedAt(Instant.now())
-                .build();
-
-        com.memento3d.quality.domain.model.QualityCheckRun saved = qualityCheckRunRepository.save(run);
-
-        // Advance scan to ready if eligible
-        if (scan.getStatus() == ScanStatus.uploaded || scan.getStatus() == ScanStatus.draft) {
-            scan.setStatus(ScanStatus.ready);
-            scanRepository.save(scan);
-        }
-
-        return com.memento3d.quality.api.response.QualityCheckRunSummaryResponse.fromEntity(saved);
+        // No real quality-check engine is wired to this endpoint yet. The previous implementation fabricated a
+        // "green / 90.0" run for every scan, silently bypassing the QC gate, so it is intentionally disabled.
+        throw new BusinessException(
+                HttpStatus.NOT_IMPLEMENTED,
+                "QUALITY_ENGINE_NOT_AVAILABLE",
+                "Quality check engine is not available yet. A quality run cannot be triggered manually.");
     }
 
     private String normalizeViewHint(String requestedViewHint) {

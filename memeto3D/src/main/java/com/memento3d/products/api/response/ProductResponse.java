@@ -34,6 +34,8 @@ public class ProductResponse {
     private List<String> images;
     private boolean active;
     private boolean featured;
+
+    private boolean requiresPersonalModel;
     private ProductAvailability availability;
     private Instant createdAt;
     private Instant updatedAt;
@@ -69,6 +71,7 @@ public class ProductResponse {
                 .images(imageList)
                 .active(product.isActive())
                 .featured(product.isFeatured())
+                .requiresPersonalModel(product.isRequiresPersonalModel())
                 .availability(product.getAvailability())
                 .createdAt(product.getCreatedAt())
                 .updatedAt(product.getUpdatedAt())

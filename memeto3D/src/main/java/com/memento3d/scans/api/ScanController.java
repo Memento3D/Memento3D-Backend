@@ -347,6 +347,7 @@ public class ScanController {
                     content = @Content(mediaType = "application/json",
                             schema = @Schema(implementation = ErrorResponse.class)))
     })
+    @ApiResponse(responseCode = "501", description = "Video storage is not available yet")
     public ResponseEntity<com.memento3d.assets.api.response.ScanVideoUploadResponse> addVideoToScan(
             @PathVariable("id") UUID id,
             @RequestParam("file") MultipartFile file,
@@ -529,7 +530,8 @@ public class ScanController {
                     content = @Content(mediaType = "application/json", schema = @Schema(implementation = com.memento3d.quality.api.response.QualityCheckRunSummaryResponse.class))),
             @ApiResponse(responseCode = "401", description = "Unauthorized"),
             @ApiResponse(responseCode = "404", description = "Scan not found or access denied"),
-            @ApiResponse(responseCode = "409", description = "Scan is currently processing")
+            @ApiResponse(responseCode = "409", description = "Scan is currently processing"),
+            @ApiResponse(responseCode = "501", description = "Quality check engine is not available yet")
     })
     public ResponseEntity<com.memento3d.quality.api.response.QualityCheckRunSummaryResponse> triggerQualityRun(
             @PathVariable("id") UUID id,

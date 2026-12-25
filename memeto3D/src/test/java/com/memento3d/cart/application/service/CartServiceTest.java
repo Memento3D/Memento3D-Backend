@@ -58,6 +58,7 @@ class CartServiceTest {
                 .name("Mini Keepsake")
                 .price(new BigDecimal("150000"))
                 .active(true)
+                .requiresPersonalModel(false)
                 .availability(ProductAvailability.AVAILABLE)
                 .build();
 

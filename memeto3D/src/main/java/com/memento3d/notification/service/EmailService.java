@@ -15,6 +15,9 @@ public interface EmailService {
     /** Security notice sent after a password was reset or changed. */
     void sendPasswordChangedNotification(String to, String fullName);
 
+    /** Sends the email verification link after sign-up. {@code verifyLink} is a secret and must never be logged in production. */
+    void sendEmailVerificationEmail(String to, String fullName, String verifyLink, int ttlHours);
+
     /** Sent instead of a reset link when the account only signs in through Google. */
     void sendGoogleAccountNotice(String to, String fullName);
 }

@@ -3,7 +3,6 @@ package com.memento3d.orders.application.service.impl;
 import com.memento3d.cart.domain.exception.CartEmptyException;
 import com.memento3d.cart.domain.model.Cart;
 import com.memento3d.cart.domain.model.CartItem;
-import com.memento3d.cart.infrastructure.persistence.repository.CartItemRepository;
 import com.memento3d.cart.infrastructure.persistence.repository.CartRepository;
 import com.memento3d.identity.domain.model.Role;
 import com.memento3d.orders.api.request.CreateOrderRequest;
@@ -14,10 +13,10 @@ import com.memento3d.orders.application.service.OrderService;
 import com.memento3d.orders.domain.exception.InvalidOrderStatusException;
 import com.memento3d.orders.domain.exception.OrderAccessDeniedException;
 import com.memento3d.orders.domain.exception.OrderNotFoundException;
+import com.memento3d.orders.domain.model.FeasibilityStatus;
 import com.memento3d.orders.domain.model.Order;
 import com.memento3d.orders.domain.model.OrderItem;
 import com.memento3d.orders.domain.model.OrderStatus;
-import com.memento3d.orders.infrastructure.persistence.repository.OrderItemRepository;
 import com.memento3d.orders.infrastructure.persistence.repository.OrderRepository;
 import com.memento3d.payment.domain.exception.PaymentAlreadyPaidException;
 import com.memento3d.payment.domain.model.PaymentMethod;
@@ -29,6 +28,7 @@ import com.memento3d.products.domain.exception.ProductNotFoundException;
 import com.memento3d.products.domain.model.Product;
 import com.memento3d.products.infrastructure.persistence.repository.ProductRepository;
 import com.memento3d.orders.domain.event.OrderConfirmedEvent;
+import com.memento3d.orders.domain.event.OrderCancelledEvent;
 import com.memento3d.orders.domain.event.OrderCompletedEvent;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -55,10 +55,17 @@ import java.util.*;
 @Slf4j
 public class OrderServiceImpl implements OrderService {
 
+    private static final String DEFAULT_CURRENCY = "VND";
+    private static final String FULFILLMENT_TYPE_PHYSICAL = "PHYSICAL";
+    private static final String PAYMENT_TYPE_FULL = "FULL_PAYMENT";
+    /** Order statuses in which a customer may cancel or change delivery details by themselves (production has not started). */
+    private static final java.util.Set<OrderStatus> CUSTOMER_MODIFIABLE_STATUSES = java.util.EnumSet.of(
+            OrderStatus.PENDING, OrderStatus.PENDING_PAYMENT, OrderStatus.CONFIRMED);
+    /** A refund is certainly owed (money was collected for an order that will not be fulfilled). */
+    private static final BigDecimal REFUND_REQUIRED_CONFIDENCE = BigDecimal.ONE;
+
     private final OrderRepository orderRepository;
-    private final OrderItemRepository orderItemRepository;
     private final CartRepository cartRepository;
-    private final CartItemRepository cartItemRepository;
     private final ProductRepository productRepository;
     private final PaymentTransactionRepository paymentTransactionRepository;
     private final com.memento3d.pricing.application.service.PricingEngineService pricingEngineService;
@@ -68,8 +75,9 @@ public class OrderServiceImpl implements OrderService {
     private final ApplicationEventPublisher applicationEventPublisher;
     private final com.memento3d.customization.application.service.ModelCustomizationService modelCustomizationService;
     private final com.memento3d.customization.application.service.PrintDesignService printDesignService;
+    private final ObjectMapper objectMapper;
+    private final com.memento3d.shared.application.service.AuditLogService auditLogService;
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private final SecureRandom random = new SecureRandom();
 
     @Override
@@ -79,17 +87,22 @@ public class OrderServiceImpl implements OrderService {
                 .orElseThrow(() -> new OrderNotFoundException("Order not found with ID: " + orderId));
     }
 
+    /**
+     * Loads the order WITH A ROW LOCK that is held until the caller's transaction ends. Payment creation relies on
+     * this to serialize concurrent attempts for the same order, so it must run inside the caller's transaction.
+     */
     @Override
-    @Transactional(readOnly = true)
+    @Transactional
     public Order validateOrderForPayment(UUID orderId, UUID userId) {
-        Order order = getOrderById(orderId);
+        Order order = orderRepository.findByIdForUpdate(orderId)
+                .orElseThrow(() -> new OrderNotFoundException("Order not found with ID: " + orderId));
         if (!order.getUserId().equals(userId)) {
             log.warn("Access denied: User {} does not own order {}", userId, orderId);
             throw new OrderAccessDeniedException("User is not authorized to access this order");
         }
         if(printDesignService.isCustom(orderId)) {
             printDesignService.requireReviewed(orderId);
-            if(!"ACCEPTED".equals(order.getFeasibilityStatus()) || order.getTotalPrice().signum()<=0)
+            if(!FeasibilityStatus.ACCEPTED.matches(order.getFeasibilityStatus()) || order.getTotalPrice().signum()<=0)
                 throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_QUOTE_ACCEPTANCE_REQUIRED","Accept the workshop quote before payment");
         }
         if (!order.isEligibleForPayment()) {
@@ -105,8 +118,21 @@ public class OrderServiceImpl implements OrderService {
     public void updateOrderStatusPaid(UUID orderId) {
         Order order = orderRepository.findWithItemsById(orderId)
                 .orElseThrow(() -> new OrderNotFoundException("Order not found with ID: " + orderId));
-        if (order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.SUCCESS) {
-            log.info("Order {} is already paid", orderId);
+        // Callers invoke this only after moving a payment transaction to SUCCESS/PAID for the first time, so reaching
+        // here for an order that is closed or already paid means money arrived that the order cannot absorb.
+        // Never grant entitlements or announce a successful payment in that case: queue a refund instead.
+        if (order.getStatus() == OrderStatus.CANCELLED || order.getStatus() == OrderStatus.REFUNDED) {
+            requestRefundReview(order, "PAYMENT_RECEIVED_FOR_CLOSED_ORDER",
+                    "Nhận được thanh toán thành công cho đơn hàng đã " + order.getStatus()
+                            + ". Không cấp quyền; cần hoàn tiền cho khách hàng.",
+                    "REFUND_FULL");
+            return;
+        }
+        if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
+            requestRefundReview(order, "DUPLICATE_PAYMENT",
+                    "Đơn hàng đã được thanh toán trước đó nhưng nhận thêm một giao dịch thanh toán thành công khác."
+                            + " Cần hoàn lại giao dịch thừa.",
+                    "REFUND_DUPLICATE_PAYMENT");
             return;
         }
         order.markAsPaid();
@@ -166,7 +192,7 @@ public class OrderServiceImpl implements OrderService {
                         "userId", order.getUserId(),
                         "totalPrice", order.getTotalPrice(),
                         "paymentMethod", order.getPaymentMethod() != null ? order.getPaymentMethod().name() : "UNKNOWN",
-                        "fulfillmentType", order.getFulfillmentType() != null ? order.getFulfillmentType() : "PHYSICAL"
+                        "fulfillmentType", order.getFulfillmentType() != null ? order.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL
                 )
         );
 
@@ -198,193 +224,198 @@ public class OrderServiceImpl implements OrderService {
             }
         }
 
-        // Quote validation: if quoteId is provided, verify and lock it with server-side pricing engine
-        BigDecimal serverVerifiedPrice = null;
-        if (request.getQuoteId() != null) {
-            com.memento3d.pricing.domain.model.PriceQuote lockedQuote =
-                    pricingEngineService.validateAndLockQuote(request.getQuoteId(), request.getTotalPrice(), userId);
-            serverVerifiedPrice = lockedQuote.getTotalAmount();
-        }
-
         // 1. Check if user has an active cart with eager loaded items & products
         Optional<Cart> cartOpt = cartRepository.findWithItemsByCustomerId(userId);
         Cart cart = cartOpt.orElse(null);
 
         boolean hasCartItems = cart != null && cart.getItems() != null && !cart.getItems().isEmpty();
 
-        Order order;
         String orderCode = generateOrderCode();
 
-        if(request.getModelOutputId()!=null) {
-            order=createCustomOrder(request,userId,orderCode);
+        Order order;
+        if (request.getModelOutputId() != null) {
+            order = createCustomOrder(request, userId, orderCode);
         } else if (hasCartItems) {
-            // E-commerce Cart Checkout flow
-            List<OrderItem> orderItems = new ArrayList<>();
-            BigDecimal subtotal = BigDecimal.ZERO;
-
-            for (CartItem cartItem : cart.getItems()) {
-                Product product = cartItem.getProduct();
-                if (product == null) {
-                    product = productRepository.findById(cartItem.getProduct().getId())
-                            .orElseThrow(() -> new ProductNotFoundException("Product not found: " + cartItem.getProduct().getId()));
-                }
-
-                if (!product.isPurchasable()) {
-                    throw new ProductInactiveException("Product '" + product.getName() + "' is no longer active or in stock");
-                }
-
-                BigDecimal itemUnitPrice = product.getPrice();
-                int qty = cartItem.getQuantity();
-                BigDecimal itemSubtotal = itemUnitPrice.multiply(BigDecimal.valueOf(qty));
-                subtotal = subtotal.add(itemSubtotal);
-
-                Map<String, Object> custMap = null;
-                if (cartItem.getCustomizationData() != null && !cartItem.getCustomizationData().isBlank()) {
-                    try {
-                        custMap = OBJECT_MAPPER.readValue(cartItem.getCustomizationData(), new TypeReference<Map<String, Object>>() {});
-                    } catch (Exception ignored) {}
-                }
-
-                String materialSnap = custMap != null && custMap.get("material") != null ? custMap.get("material").toString() : "Chưa xác định";
-                String sizeSnap = custMap != null && custMap.get("size") != null ? custMap.get("size").toString() : "Chưa xác định";
-                String baseSnap = custMap != null && custMap.get("base") != null ? custMap.get("base").toString() : "Tiêu chuẩn";
-                String finishSnap = custMap != null && custMap.get("finish") != null ? custMap.get("finish").toString() : "Phủ bóng UV bảo vệ";
-                String skuSnap = product.getSlug() != null ? "SKU-" + product.getSlug().toUpperCase() : "SKU-" + product.getId().toString().substring(0, 8);
-                String catSnap = product.getCategory() != null ? product.getCategory().getName() : "Kỷ vật 3D";
-                String techSnap = materialSnap.toLowerCase().contains("resin") ? "SLA (Stereolithography)" : "FDM (Fused Deposition Modeling)";
-
-                OrderItem orderItem = OrderItem.builder()
-                        .product(product)
-                        .productNameSnapshot(product.getName())
-                        .unitPrice(itemUnitPrice)
-                        .quantity(qty)
-                        .subtotal(itemSubtotal)
-                        .customizationSnapshot(cartItem.getCustomizationData())
-                        .skuSnapshot(skuSnap)
-                        .categoryNameSnapshot(catSnap)
-                        .materialSnapshot(materialSnap)
-                        .dimensionsSnapshot(sizeSnap)
-                        .finishSnapshot(finishSnap)
-                        .baseSnapshot(baseSnap)
-                        .technologySnapshot(techSnap)
-                        .build();
-
-                orderItems.add(orderItem);
-            }
-
-            BigDecimal discountAmount = BigDecimal.ZERO;
-            BigDecimal shippingFee = BigDecimal.ZERO;
-            BigDecimal totalAmount = subtotal.subtract(discountAmount).add(shippingFee);
-
-            order = Order.builder()
-                    .orderCode(orderCode)
-                    .userId(userId)
-                    .subtotal(subtotal)
-                    .discountAmount(discountAmount)
-                    .shippingFee(shippingFee)
-                    .totalPrice(totalAmount)
-                    .currency(request.getCurrency() != null ? request.getCurrency() : "VND")
-                    .status(OrderStatus.PENDING)
-                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : "PHYSICAL")
-                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : "FULL_PAYMENT")
-                    .idempotencyKey(request.getIdempotencyKey())
-                    .paymentMethod(request.getPaymentMethod())
-                    .paymentStatus(PaymentStatus.PENDING)
-                    .recipientName(request.getRecipientName())
-                    .shippingAddress(request.getShippingAddress())
-                    .phone(request.getPhone())
-                    .note(request.getNote())
-                    .items(new ArrayList<>())
-                    .build();
-
-            for (OrderItem oi : orderItems) {
-                order.addItem(oi);
-            }
-
-            order = orderRepository.save(order);
-
-            // Clear customer cart
-            cart.clearItems();
-            cartRepository.save(cart);
-            log.info("Cart cleared for user ID={}", userId);
-
+            order = createCartOrder(request, userId, orderCode, cart);
         } else if (request.getScanId() != null) {
-            // Bespoke Scan 3D Order: Price must be server-authoritative
-            BigDecimal finalBespokePrice = serverVerifiedPrice;
-            if (finalBespokePrice == null) {
-                if (request.getTotalPrice() == null || request.getTotalPrice().compareTo(BigDecimal.valueOf(50000)) < 0) {
-                    throw new com.memento3d.shared.exception.BusinessException(
-                            org.springframework.http.HttpStatus.BAD_REQUEST,
-                            "PRICE_TAMPERING_DETECTED",
-                            "Giá trị đơn hàng chế tác 3D không hợp lệ hoặc bị can thiệp. Vui lòng nhận báo giá chính xác từ hệ thống.");
-                }
-                finalBespokePrice = request.getTotalPrice();
-            }
-
-            order = Order.builder()
-                    .orderCode(orderCode)
-                    .userId(userId)
-                    .scanId(request.getScanId())
-                    .subtotal(finalBespokePrice)
-                    .discountAmount(BigDecimal.ZERO)
-                    .shippingFee(BigDecimal.ZERO)
-                    .totalPrice(finalBespokePrice)
-                    .currency(request.getCurrency() != null ? request.getCurrency() : "VND")
-                    .status(OrderStatus.PENDING)
-                    .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : "PHYSICAL")
-                    .paymentType(request.getPaymentType() != null ? request.getPaymentType() : "FULL_PAYMENT")
-                    .idempotencyKey(request.getIdempotencyKey())
-                    .paymentMethod(request.getPaymentMethod())
-                    .paymentStatus(PaymentStatus.PENDING)
-                    .recipientName(request.getRecipientName())
-                    .shippingAddress(request.getShippingAddress())
-                    .phone(request.getPhone())
-                    .note(request.getNote())
-                    .items(new ArrayList<>())
-                    .build();
-
-            OrderItem scanItem = OrderItem.builder()
-                    .order(order)
-                    .productNameSnapshot("Kỷ vật 3D chân dung (Scan AI)")
-                    .unitPrice(finalBespokePrice)
-                    .quantity(1)
-                    .subtotal(finalBespokePrice)
-                    .skuSnapshot("BESPOKE-SCAN-3D")
-                    .categoryNameSnapshot("Tượng Chân Dung 3D")
-                    .materialSnapshot("High-Detail Resin SLA")
-                    .technologySnapshot("SLA (Stereolithography)")
-                    .dimensionsSnapshot("Tỷ lệ 1:10 (15-18cm)")
-                    .finishSnapshot("Xử lý bề mặt thủ công & Phủ UV bảo vệ")
-                    .baseSnapshot("Đế gỗ óc chó tự nhiên chạm tên")
-                    .customizationSnapshot("{\"material\": \"High-Detail Resin SLA\", \"technology\": \"SLA\", \"size\": \"15-18cm\", \"base\": \"Đế gỗ óc chó tự nhiên\"}")
-                    .build();
-            order.addItem(scanItem);
-
-            order = orderRepository.save(order);
+            order = createScanOrder(request, userId, orderCode);
         } else {
             throw new CartEmptyException("Shopping cart is empty. Please add items to your cart before checking out.");
         }
 
         // If customer pre-selected CASH, create the pending CASH payment record immediately
         if (order.getPaymentMethod() == PaymentMethod.CASH) {
-            String merchantTxId = "TX-CASH-" + System.currentTimeMillis() + "-" + (1000 + random.nextInt(9000));
-            PaymentTransaction cashTx = PaymentTransaction.builder()
-                    .orderId(order.getId())
-                    .userId(userId)
-                    .paymentMethod(PaymentMethod.CASH)
-                    .provider("CASH")
-                    .amount(order.getTotalPrice())
-                    .currency(order.getCurrency())
-                    .status(PaymentStatus.PENDING)
-                    .merchantTransactionId(merchantTxId)
-                    .requestId(UUID.randomUUID().toString())
-                    .build();
-            paymentTransactionRepository.save(cashTx);
-            log.info("Created PENDING Cash transaction ID={} for order ID={}", cashTx.getId(), order.getId());
+            createPendingCashTransaction(order, userId);
         }
 
         log.info("Order created successfully: ID={}, code={}, total={}", order.getId(), order.getOrderCode(), order.getTotalPrice());
         return OrderResponse.fromEntity(order);
+    }
+
+    /** E-commerce cart checkout: prices come from the catalog, the cart is cleared once the order is saved. */
+    private Order createCartOrder(CreateOrderRequest request, UUID userId, String orderCode, Cart cart) {
+        List<OrderItem> orderItems = new ArrayList<>();
+        BigDecimal subtotal = BigDecimal.ZERO;
+
+        for (CartItem cartItem : cart.getItems()) {
+            Product product = cartItem.getProduct();
+            if (product == null) {
+                product = productRepository.findById(cartItem.getProduct().getId())
+                        .orElseThrow(() -> new ProductNotFoundException("Product not found: " + cartItem.getProduct().getId()));
+            }
+
+            if (!product.isPurchasable()) {
+                throw new ProductInactiveException("Product '" + product.getName() + "' is no longer active or in stock");
+            }
+            // A cart filled before personalized products were blocked from the cart must not check out either.
+            if (product.isRequiresPersonalModel()) {
+                throw new com.memento3d.products.domain.exception.PersonalModelRequiredException(product.getName());
+            }
+
+            BigDecimal itemUnitPrice = product.getPrice();
+            int qty = cartItem.getQuantity();
+            BigDecimal itemSubtotal = itemUnitPrice.multiply(BigDecimal.valueOf(qty));
+            subtotal = subtotal.add(itemSubtotal);
+
+            Map<String, Object> custMap = null;
+            if (cartItem.getCustomizationData() != null && !cartItem.getCustomizationData().isBlank()) {
+                try {
+                    custMap = objectMapper.readValue(cartItem.getCustomizationData(), new TypeReference<Map<String, Object>>() {});
+                } catch (Exception ignored) {}
+            }
+
+            String materialSnap = custMap != null && custMap.get("material") != null ? custMap.get("material").toString() : "Chưa xác định";
+            String sizeSnap = custMap != null && custMap.get("size") != null ? custMap.get("size").toString() : "Chưa xác định";
+            String baseSnap = custMap != null && custMap.get("base") != null ? custMap.get("base").toString() : "Tiêu chuẩn";
+            String finishSnap = custMap != null && custMap.get("finish") != null ? custMap.get("finish").toString() : "Phủ bóng UV bảo vệ";
+            String skuSnap = product.getSlug() != null ? "SKU-" + product.getSlug().toUpperCase() : "SKU-" + product.getId().toString().substring(0, 8);
+            String catSnap = product.getCategory() != null ? product.getCategory().getName() : "Kỷ vật 3D";
+            String techSnap = materialSnap.toLowerCase().contains("resin") ? "SLA (Stereolithography)" : "FDM (Fused Deposition Modeling)";
+
+            OrderItem orderItem = OrderItem.builder()
+                    .product(product)
+                    .productNameSnapshot(product.getName())
+                    .unitPrice(itemUnitPrice)
+                    .quantity(qty)
+                    .subtotal(itemSubtotal)
+                    .customizationSnapshot(cartItem.getCustomizationData())
+                    .skuSnapshot(skuSnap)
+                    .categoryNameSnapshot(catSnap)
+                    .materialSnapshot(materialSnap)
+                    .dimensionsSnapshot(sizeSnap)
+                    .finishSnapshot(finishSnap)
+                    .baseSnapshot(baseSnap)
+                    .technologySnapshot(techSnap)
+                    .build();
+
+            orderItems.add(orderItem);
+        }
+
+        BigDecimal discountAmount = BigDecimal.ZERO;
+        BigDecimal shippingFee = BigDecimal.ZERO;
+        BigDecimal totalAmount = subtotal.subtract(discountAmount).add(shippingFee);
+
+        Order order = baseOrderBuilder(request, userId, orderCode, subtotal, totalAmount)
+                .discountAmount(discountAmount)
+                .shippingFee(shippingFee)
+                .build();
+
+        for (OrderItem oi : orderItems) {
+            order.addItem(oi);
+        }
+
+        order = orderRepository.save(order);
+
+        // Clear customer cart
+        cart.clearItems();
+        cartRepository.save(cart);
+        log.info("Cart cleared for user ID={}", userId);
+
+        return order;
+    }
+
+    /**
+     * Bespoke scan 3D order: the price is never taken from the client, it must come from a server-verified quote.
+     * This is the only order flow that consumes a quote, so it is the only place that validates and locks one;
+     * validateAndLockQuote checks ownership, expiry, single use and that the submitted amount matches the quote.
+     */
+    private Order createScanOrder(CreateOrderRequest request, UUID userId, String orderCode) {
+        if (request.getQuoteId() == null) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    "QUOTE_REQUIRED",
+                    "Đơn hàng chế tác 3D cần một báo giá hợp lệ từ hệ thống (quoteId). Vui lòng nhận báo giá trước khi đặt hàng.");
+        }
+        BigDecimal finalBespokePrice = pricingEngineService
+                .validateAndLockQuote(request.getQuoteId(), request.getTotalPrice(), userId)
+                .getTotalAmount();
+
+        Order order = baseOrderBuilder(request, userId, orderCode, finalBespokePrice, finalBespokePrice)
+                .scanId(request.getScanId())
+                .discountAmount(BigDecimal.ZERO)
+                .shippingFee(BigDecimal.ZERO)
+                .build();
+
+        OrderItem scanItem = OrderItem.builder()
+                .order(order)
+                .productNameSnapshot("Kỷ vật 3D chân dung (Scan AI)")
+                .unitPrice(finalBespokePrice)
+                .quantity(1)
+                .subtotal(finalBespokePrice)
+                .skuSnapshot("BESPOKE-SCAN-3D")
+                .categoryNameSnapshot("Tượng Chân Dung 3D")
+                .materialSnapshot("High-Detail Resin SLA")
+                .technologySnapshot("SLA (Stereolithography)")
+                .dimensionsSnapshot("Tỷ lệ 1:10 (15-18cm)")
+                .finishSnapshot("Xử lý bề mặt thủ công & Phủ UV bảo vệ")
+                .baseSnapshot("Đế gỗ óc chó tự nhiên chạm tên")
+                .customizationSnapshot("{\"material\": \"High-Detail Resin SLA\", \"technology\": \"SLA\", \"size\": \"15-18cm\", \"base\": \"Đế gỗ óc chó tự nhiên\"}")
+                .build();
+        order.addItem(scanItem);
+
+        return orderRepository.save(order);
+    }
+
+    /**
+     * Fields shared by the cart and bespoke-scan orders: request-derived defaults, PENDING status/payment and an empty
+     * item list. Callers add what differs (discount, shipping fee, scan id).
+     */
+    private Order.OrderBuilder baseOrderBuilder(CreateOrderRequest request, UUID userId, String orderCode,
+                                                BigDecimal subtotal, BigDecimal totalPrice) {
+        return Order.builder()
+                .orderCode(orderCode)
+                .userId(userId)
+                .subtotal(subtotal)
+                .totalPrice(totalPrice)
+                .currency(request.getCurrency() != null ? request.getCurrency() : DEFAULT_CURRENCY)
+                .status(OrderStatus.PENDING)
+                .fulfillmentType(request.getFulfillmentType() != null ? request.getFulfillmentType() : FULFILLMENT_TYPE_PHYSICAL)
+                .paymentType(request.getPaymentType() != null ? request.getPaymentType() : PAYMENT_TYPE_FULL)
+                .idempotencyKey(request.getIdempotencyKey())
+                .paymentMethod(request.getPaymentMethod())
+                .paymentStatus(PaymentStatus.PENDING)
+                .recipientName(request.getRecipientName())
+                .shippingAddress(request.getShippingAddress())
+                .phone(request.getPhone())
+                .note(request.getNote())
+                .items(new ArrayList<>());
+    }
+
+    private void createPendingCashTransaction(Order order, UUID userId) {
+        String merchantTxId = "TX-CASH-" + System.currentTimeMillis() + "-" + (1000 + random.nextInt(9000));
+        PaymentTransaction cashTx = PaymentTransaction.builder()
+                .orderId(order.getId())
+                .userId(userId)
+                .paymentMethod(PaymentMethod.CASH)
+                .provider("CASH")
+                .amount(order.getTotalPrice())
+                .currency(order.getCurrency())
+                .status(PaymentStatus.PENDING)
+                .merchantTransactionId(merchantTxId)
+                .requestId(UUID.randomUUID().toString())
+                .build();
+        paymentTransactionRepository.save(cashTx);
+        log.info("Created PENDING Cash transaction ID={} for order ID={}", cashTx.getId(), order.getId());
     }
 
     private Order createCustomOrder(CreateOrderRequest request,UUID userId,String code) {
@@ -394,8 +425,8 @@ public class OrderServiceImpl implements OrderService {
         var snapshot=modelCustomizationService.freeze(request.getModelOutputId(),request.getFitResultId(),request.getCustomizationRevision(),userId);
         if(request.getScanId()!=null&&!request.getScanId().equals(snapshot.scanId()))throw new OrderAccessDeniedException("Model and scan do not match");
         var order=Order.builder().orderCode(code).userId(userId).scanId(snapshot.scanId()).subtotal(BigDecimal.ZERO)
-            .totalPrice(BigDecimal.ZERO).currency("VND").status(OrderStatus.PENDING).feasibilityStatus("PENDING_REVIEW")
-            .fulfillmentType("PHYSICAL").paymentType("FULL_PAYMENT").idempotencyKey(request.getIdempotencyKey())
+            .totalPrice(BigDecimal.ZERO).currency(DEFAULT_CURRENCY).status(OrderStatus.PENDING).feasibilityStatus(FeasibilityStatus.PENDING_REVIEW.name())
+            .fulfillmentType(FULFILLMENT_TYPE_PHYSICAL).paymentType(PAYMENT_TYPE_FULL).idempotencyKey(request.getIdempotencyKey())
             .paymentStatus(PaymentStatus.PENDING).recipientName(request.getRecipientName()).shippingAddress(request.getShippingAddress())
             .phone(request.getPhone()).note(request.getNote()).build();
         var summary=Map.of("kind","CUSTOM_PRINT_V1","modelOutputId",snapshot.modelOutputId(),"fitResultId",snapshot.fitResultId(),
@@ -498,34 +529,32 @@ public class OrderServiceImpl implements OrderService {
         Order order = getOrderById(orderId);
         boolean isStaff = (role == Role.ROLE_ADMIN || role == Role.ROLE_MANAGER || role == Role.ROLE_OPERATOR);
         if (!isStaff) {
-            throw new OrderAccessDeniedException("Only Managers and Admins can update order status");
+            throw new OrderAccessDeniedException("Only staff (Admin, Manager or Operator) can update order status");
         }
 
         if (!order.canTransitionTo(nextStatus)) {
             throw new InvalidOrderStatusException("Cannot transition order from " + order.getStatus() + " to " + nextStatus);
         }
         requireCustomProductionTransition(order,nextStatus);
+        requirePaidBeforeConfirmation(order, nextStatus);
 
+        OrderStatus previousStatus = order.getStatus();
         order.setStatus(nextStatus);
         Order saved = orderRepository.save(order);
         log.info("Manager ID={} updated order ID={} status to {}", managerId, orderId, nextStatus);
 
-        outboxPublisher.publish(
-                "ORDER",
-                saved.getId().toString(),
-                "ORDER_STATUS_CHANGED",
-                java.util.Map.of(
-                        "orderId", saved.getId(),
-                        "userId", saved.getUserId() != null ? saved.getUserId() : (order.getUserId() != null ? order.getUserId() : UUID.fromString("00000000-0000-0000-0000-000000000000")),
-                        "status", saved.getStatus().name(),
-                        "paymentStatus", saved.getPaymentStatus() != null ? saved.getPaymentStatus().name() : "PENDING"
-                )
-        );
+        publishOrderStatusChanged(saved, "PENDING");
 
         if (nextStatus == OrderStatus.CONFIRMED) {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(saved.getId()));
         } else if (nextStatus == OrderStatus.DELIVERED || nextStatus == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(saved.getId()));
+        }
+
+        if (nextStatus == OrderStatus.CANCELLED) {
+            onOrderCancelled(saved, managerId, previousStatus);
+        } else {
+            auditStatusChanged(saved, managerId, previousStatus);
         }
 
         return OrderResponse.fromEntity(saved);
@@ -558,6 +587,18 @@ public class OrderServiceImpl implements OrderService {
             throw new OrderAccessDeniedException("You are not authorized to update this order");
         }
 
+        // The controller only checks that the caller is authenticated, so the rule lives here: a customer may change
+        // recipient/address/phone only before production starts (an order that is shipping must not be redirected).
+        boolean changesDeliveryDetails = hasText(request.getRecipientName())
+                || hasText(request.getShippingAddress())
+                || hasText(request.getPhone());
+        if (!isStaff && changesDeliveryDetails && !CUSTOMER_MODIFIABLE_STATUSES.contains(order.getStatus())) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "ORDER_NOT_EDITABLE",
+                    "Đơn hàng đang ở trạng thái " + order.getStatus() + " nên không thể thay đổi thông tin giao hàng. Vui lòng liên hệ cửa hàng.");
+        }
+
         if (request.getRecipientName() != null && !request.getRecipientName().isBlank()) {
             order.setRecipientName(request.getRecipientName());
         }
@@ -568,6 +609,7 @@ public class OrderServiceImpl implements OrderService {
             order.setPhone(request.getPhone());
         }
 
+        OrderStatus previousStatus = order.getStatus();
         if (request.getStatus() != null) {
             if (!isStaff) {
                 throw new OrderAccessDeniedException("Only staff (Admin / Manager) can update order status directly");
@@ -576,28 +618,25 @@ public class OrderServiceImpl implements OrderService {
                 throw new InvalidOrderStatusException("Cannot transition order from " + order.getStatus() + " to " + request.getStatus());
             }
             requireCustomProductionTransition(order,request.getStatus());
+            requirePaidBeforeConfirmation(order, request.getStatus());
             order.setStatus(request.getStatus());
         }
 
         Order updated = orderRepository.save(order);
         log.info("Order {} updated successfully", orderId);
 
-        outboxPublisher.publish(
-                "ORDER",
-                updated.getId().toString(),
-                "ORDER_STATUS_CHANGED",
-                java.util.Map.of(
-                        "orderId", updated.getId(),
-                        "userId", updated.getUserId() != null ? updated.getUserId() : (order.getUserId() != null ? order.getUserId() : UUID.fromString("00000000-0000-0000-0000-000000000000")),
-                        "status", updated.getStatus().name(),
-                        "paymentStatus", updated.getPaymentStatus() != null ? updated.getPaymentStatus().name() : "PENDING"
-                )
-        );
+        publishOrderStatusChanged(updated, "PENDING");
 
         if (request.getStatus() == OrderStatus.CONFIRMED) {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(updated.getId()));
         } else if (request.getStatus() == OrderStatus.DELIVERED || request.getStatus() == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(updated.getId()));
+        }
+
+        if (request.getStatus() == OrderStatus.CANCELLED) {
+            onOrderCancelled(updated, userId, previousStatus);
+        } else if (request.getStatus() != null) {
+            auditStatusChanged(updated, userId, previousStatus);
         }
 
         return OrderResponse.fromEntity(updated);
@@ -618,38 +657,142 @@ public class OrderServiceImpl implements OrderService {
             throw new InvalidOrderStatusException("Cannot cancel an order that has already been delivered or completed.");
         }
 
-        if (!isStaff && (order.getStatus() == OrderStatus.PRINTING || order.getStatus() == OrderStatus.READY)) {
-            // Customer requested cancellation after production started: enqueue exception for manual review
-            manualReviewService.enqueueReview(
-                    com.memento3d.operations.reviewqueue.domain.model.ReviewType.REFUND,
-                    com.memento3d.operations.reviewqueue.domain.model.ReviewPriority.HIGH,
-                    order.getId(),
-                    order.getOrderCode(),
-                    userId,
-                    BigDecimal.valueOf(0.50),
-                    "CUSTOMER_CANCELLED_DURING_PRODUCTION",
-                    "Khách hàng yêu cầu hủy đơn khi máy in đã bắt đầu sản xuất. Quản lý cần kiểm tra hao phí vật tư để quyết toán.",
-                    "CALCULATE_SCRAP_AND_PARTIAL_REFUND"
-            );
-            throw new com.memento3d.shared.exception.BusinessException(
-                    org.springframework.http.HttpStatus.BAD_REQUEST,
-                    "ORDER_IN_PRODUCTION",
-                    "Đơn hàng đang trong quá trình chế tác in 3D. Yêu cầu hủy đã được chuyển tới Quản lý để xem xét.");
+        if (order.getStatus() == OrderStatus.CANCELLED) {
+            log.info("Order {} is already cancelled; ignoring repeated cancel request", orderId);
+            return;
         }
 
+        if (!isStaff && !CUSTOMER_MODIFIABLE_STATUSES.contains(order.getStatus())) {
+            // A customer may only cancel before production starts. PRINTING/READY used to enqueue a manual review and
+            // then throw in the same transaction (so the review was rolled back and never saved); until the business
+            // decides whether such requests need a manual review (open question 3) they are simply refused.
+            boolean inProduction = order.getStatus() == OrderStatus.PRINTING || order.getStatus() == OrderStatus.READY;
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST,
+                    inProduction ? "ORDER_IN_PRODUCTION" : "ORDER_NOT_CANCELLABLE",
+                    inProduction
+                            ? "Đơn hàng đang trong quá trình chế tác in 3D nên không thể hủy. Vui lòng liên hệ cửa hàng để được hỗ trợ."
+                            : "Đơn hàng đang ở trạng thái " + order.getStatus() + " nên không thể hủy. Vui lòng liên hệ cửa hàng để được hỗ trợ.");
+        }
+
+        OrderStatus previousStatus = order.getStatus();
         order.cancel();
         Order saved = orderRepository.save(order);
         log.info("Order {} cancelled by user {} (role: {})", orderId, userId, userRole);
 
+        publishOrderStatusChanged(saved, "CANCELLED");
+        onOrderCancelled(saved, userId, previousStatus);
+    }
+
+    @Override
+    @Transactional
+    public boolean cancelIfPaymentWindowExpired(UUID orderId, Instant createdBefore, Instant attemptGraceCutoff) {
+        Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+        if (order == null || order.getCreatedAt() == null || !order.getCreatedAt().isBefore(createdBefore)) {
+            return false;
+        }
+        // Only an order that is still waiting for payment: unpaid and payable. This deliberately excludes orders that
+        // are waiting for the workshop quote / customer acceptance, which are not "waiting for payment" yet.
+        if (!order.isEligibleForPayment()) {
+            return false;
+        }
+        boolean paymentInFlight = paymentTransactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING).stream()
+                .anyMatch(tx -> tx.getCreatedAt() != null && tx.getCreatedAt().isAfter(attemptGraceCutoff));
+        if (paymentInFlight) {
+            return false;
+        }
+
+        OrderStatus previousStatus = order.getStatus();
+        order.cancel();
+        Order saved = orderRepository.save(order);
+        log.info("Order {} cancelled automatically: still unpaid after its payment window (created {})",
+                saved.getOrderCode(), saved.getCreatedAt());
+        publishOrderStatusChanged(saved, "CANCELLED");
+        onOrderCancelled(saved, null, previousStatus);
+        return true;
+    }
+
+    /**
+     * Everything that must follow once an order has been cancelled, whoever cancelled it: money already collected
+     * is queued for refund (the order is NOT marked REFUNDED until a person actually refunds it), and print jobs
+     * that have not started are cancelled.
+     */
+    private void onOrderCancelled(Order order, UUID actorId, OrderStatus previousStatus) {
+        audit(actorId, "ORDER_CANCELLED", order,
+                "{\"status\":\"" + previousStatus + "\",\"paymentStatus\":\"" + order.getPaymentStatus() + "\"}",
+                "{\"status\":\"" + order.getStatus() + "\",\"paymentStatus\":\"" + order.getPaymentStatus() + "\"}");
+        cancelOpenPaymentTransactions(order.getId(), "Order cancelled");
+        if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
+            requestRefundReview(order, "ORDER_CANCELLED_AFTER_PAYMENT",
+                    "Đơn hàng đã thanh toán nhưng bị hủy. Cần hoàn tiền cho khách hàng.",
+                    "REFUND_FULL");
+        }
+        applicationEventPublisher.publishEvent(new OrderCancelledEvent(order.getId(), actorId));
+    }
+
+    private static boolean hasText(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    private void auditStatusChanged(Order order, UUID actorId, OrderStatus previousStatus) {
+        audit(actorId, "STATUS_CHANGED", order,
+                "{\"status\":\"" + previousStatus + "\"}",
+                "{\"status\":\"" + order.getStatus() + "\"}");
+    }
+
+    /** Records who did what to an order. {@code actorId} is null for system actions (for example automatic expiry). */
+    private void audit(UUID actorId, String action, Order order, String beforeData, String afterData) {
+        auditLogService.log(actorId, action, "Order", order.getId().toString(), beforeData, afterData);
+    }
+
+    /**
+     * Cancels the order's open (PENDING) payment transactions. This only stops our side from treating them as
+     * payable; a gateway callback that still arrives is handled by {@link #updateOrderStatusPaid} (a payment for a
+     * closed order is queued for refund, never silently accepted).
+     */
+    private void cancelOpenPaymentTransactions(UUID orderId, String reason) {
+        for (PaymentTransaction tx : paymentTransactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)) {
+            tx.markCancelled(reason);
+            paymentTransactionRepository.save(tx);
+            log.info("Cancelled pending payment transaction {} of order {}: {}", tx.getId(), orderId, reason);
+        }
+    }
+
+    /** Queues a REFUND manual review for the order (deduplicated per order while a review is still pending). */
+    private void requestRefundReview(Order order, String reasonCode, String details, String suggestedAction) {
+        manualReviewService.enqueueReview(
+                com.memento3d.operations.reviewqueue.domain.model.ReviewType.REFUND,
+                com.memento3d.operations.reviewqueue.domain.model.ReviewPriority.HIGH,
+                order.getId(),
+                order.getOrderCode(),
+                order.getUserId(),
+                REFUND_REQUIRED_CONFIDENCE,
+                reasonCode,
+                details,
+                suggestedAction
+        );
+        log.warn("Refund review queued for order {} ({}): {}", order.getOrderCode(), reasonCode, details);
+    }
+
+    /**
+     * Publishes the ORDER_STATUS_CHANGED outbox event. {@code fallbackPaymentStatus} is reported when the order has
+     * no payment status yet. An order without a user is a data error and fails loudly instead of being attributed
+     * to a made-up user id.
+     */
+    private void publishOrderStatusChanged(Order order, String fallbackPaymentStatus) {
+        if (order.getUserId() == null) {
+            throw new IllegalStateException(
+                    "Cannot publish ORDER_STATUS_CHANGED for order " + order.getId() + ": order has no user");
+        }
         outboxPublisher.publish(
                 "ORDER",
-                saved.getId().toString(),
+                order.getId().toString(),
                 "ORDER_STATUS_CHANGED",
                 java.util.Map.of(
-                        "orderId", saved.getId(),
-                        "userId", saved.getUserId(),
-                        "status", saved.getStatus().name(),
-                        "paymentStatus", saved.getPaymentStatus() != null ? saved.getPaymentStatus().name() : "CANCELLED"
+                        "orderId", order.getId(),
+                        "userId", order.getUserId(),
+                        "status", order.getStatus().name(),
+                        "paymentStatus", order.getPaymentStatus() != null ? order.getPaymentStatus().name() : fallbackPaymentStatus
                 )
         );
     }
@@ -688,12 +831,13 @@ public class OrderServiceImpl implements OrderService {
 
         Order order = getOrderById(orderId);
 
-        String decision = request.getEffectiveDecision() != null ? request.getEffectiveDecision().trim().toUpperCase() : "FEASIBLE";
+        OrderStatus statusBeforeReview = order.getStatus();
+        String decision = request.getEffectiveDecision() != null ? request.getEffectiveDecision().trim().toUpperCase() : FeasibilityStatus.FEASIBLE.name();
         if(printDesignService.isCustom(orderId)&&request.getRevisionGlbUrl()!=null&&!request.getRevisionGlbUrl().isBlank())
             throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_SNAPSHOT_IMMUTABLE","A custom order cannot replace its frozen file; revise the personal design and submit a new order");
         BigDecimal finalPrice = request.getEffectiveFinalPrice();
 
-        if("FEASIBLE".equals(decision)&&printDesignService.isCustom(orderId)) {
+        if(FeasibilityStatus.FEASIBLE.matches(decision)&&printDesignService.isCustom(orderId)) {
             printDesignService.requireReviewed(orderId);
             if(finalPrice==null || finalPrice.signum()<=0)throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_PRICE_REQUIRED","Provide a positive workshop quote");
         }
@@ -720,23 +864,32 @@ public class OrderServiceImpl implements OrderService {
             order.setRevisionGlbUrl(request.getRevisionGlbUrl().trim());
         }
 
-        if ("FEASIBLE".equals(decision)) {
-            order.setFeasibilityStatus("FEASIBLE");
+        if (FeasibilityStatus.FEASIBLE.matches(decision)) {
+            order.setFeasibilityStatus(FeasibilityStatus.FEASIBLE.name());
             if (finalPrice != null && finalPrice.compareTo(BigDecimal.ZERO) > 0) {
                 BigDecimal discount = order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO;
                 BigDecimal shipping = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
+                BigDecimal previousTotal = order.getTotalPrice();
                 order.setSubtotal(finalPrice);
                 order.setTotalPrice(finalPrice.subtract(discount).add(shipping));
                 if(printDesignService.isCustom(orderId))for(var item:order.getItems()) {
                     item.setUnitPrice(finalPrice);item.setSubtotal(finalPrice);
                 }
+                // A payment attempt opened for the old price must not stay payable: the customer would pay the old
+                // amount and the order would be marked paid at the wrong price.
+                if (previousTotal == null || previousTotal.compareTo(order.getTotalPrice()) != 0) {
+                    cancelOpenPaymentTransactions(orderId, "Order price changed from " + previousTotal + " to " + order.getTotalPrice());
+                    audit(managerId, "PRICE_CHANGED", order,
+                            "{\"totalPrice\":\"" + previousTotal + "\"}",
+                            "{\"totalPrice\":\"" + order.getTotalPrice() + "\"}");
+                }
             }
             log.info("Order ID={} approved as FEASIBLE by manager ID={}", orderId, managerId);
-        } else if ("REVISION_REQUESTED".equals(decision)) {
-            order.setFeasibilityStatus("REVISION_REQUESTED");
+        } else if (FeasibilityStatus.REVISION_REQUESTED.matches(decision)) {
+            order.setFeasibilityStatus(FeasibilityStatus.REVISION_REQUESTED.name());
             log.info("Order ID={} marked as REVISION_REQUESTED by manager ID={}", orderId, managerId);
-        } else if ("REJECTED".equals(decision)) {
-            order.setFeasibilityStatus("REJECTED");
+        } else if (FeasibilityStatus.REJECTED.matches(decision)) {
+            order.setFeasibilityStatus(FeasibilityStatus.REJECTED.name());
             order.setStatus(OrderStatus.CANCELLED);
             log.info("Order ID={} marked as REJECTED (CANCELLED) by manager ID={}", orderId, managerId);
         } else {
@@ -759,6 +912,10 @@ public class OrderServiceImpl implements OrderService {
                 )
         );
 
+        if (saved.getStatus() == OrderStatus.CANCELLED) {
+            onOrderCancelled(saved, managerId, statusBeforeReview);
+        }
+
         return OrderResponse.fromEntity(saved, true);
     }
 
@@ -771,7 +928,7 @@ public class OrderServiceImpl implements OrderService {
             throw new OrderAccessDeniedException("Bạn không có quyền thao tác trên đơn hàng của người dùng khác");
         }
 
-        if (!"FEASIBLE".equalsIgnoreCase(order.getFeasibilityStatus()) && !"REVISION_REQUESTED".equalsIgnoreCase(order.getFeasibilityStatus())) {
+        if (!FeasibilityStatus.FEASIBLE.matchesIgnoreCase(order.getFeasibilityStatus()) && !FeasibilityStatus.REVISION_REQUESTED.matchesIgnoreCase(order.getFeasibilityStatus())) {
             throw new com.memento3d.shared.exception.BusinessException(
                     org.springframework.http.HttpStatus.BAD_REQUEST,
                     "ORDER_NOT_AWAITING_APPROVAL",
@@ -779,7 +936,7 @@ public class OrderServiceImpl implements OrderService {
         }
 
         order.setCustomerAcceptedAt(Instant.now());
-        order.setFeasibilityStatus("ACCEPTED");
+        order.setFeasibilityStatus(FeasibilityStatus.ACCEPTED.name());
         Order saved = orderRepository.save(order);
         log.info("Customer ID={} accepted workshop quotation/revision for order ID={}", customerId, orderId);
 
@@ -799,13 +956,43 @@ public class OrderServiceImpl implements OrderService {
 
     private String generateOrderCode() {
         String datePart = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
-        String randPart = String.format("%04d", random.nextInt(10000));
-        return "ORD-" + datePart + "-" + randPart;
+        String sequencePart = String.format("%06d", orderRepository.nextOrderCodeSequence());
+        return "ORD-" + datePart + "-" + sequencePart;
     }
+    /**
+     * An order may only be CONFIRMED (and so enter production) once it is cleared for production: it has been paid,
+     * or it is a cash-on-delivery order whose cash payment is still open. A COD customer pays the courier on delivery,
+     * so the cash is confirmed later, and must be before the order can be DELIVERED or COMPLETED.
+     */
+    private void requirePaidBeforeConfirmation(Order order, OrderStatus next) {
+        boolean paid = order.getPaymentStatus() != null && order.getPaymentStatus().isPaid();
+        if (next == OrderStatus.CONFIRMED && !paid && !hasOpenCashOnDeliveryPayment(order)) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "ORDER_NOT_PAID",
+                    "Đơn hàng chưa được thanh toán nên không thể xác nhận để sản xuất.");
+        }
+        if ((next == OrderStatus.DELIVERED || next == OrderStatus.COMPLETED) && !paid) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "COD_CASH_NOT_CONFIRMED",
+                    "Cần xác nhận đã thu tiền mặt trước khi hoàn tất giao hàng cho đơn này.");
+        }
+    }
+
+    /** True when the order is unpaid and has a still-open CASH (cash on delivery) payment transaction. */
+    private boolean hasOpenCashOnDeliveryPayment(Order order) {
+        if (order.getPaymentStatus() != PaymentStatus.PENDING) {
+            return false;
+        }
+        return paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING).stream()
+                .anyMatch(tx -> tx.getPaymentMethod() == com.memento3d.payment.domain.model.PaymentMethod.CASH);
+    }
+
     private void requireCustomProductionTransition(Order order,OrderStatus next) {
         if(printDesignService.isCustom(order.getId())&&List.of(OrderStatus.CONFIRMED,OrderStatus.PROCESSING,OrderStatus.PRINTING,OrderStatus.READY).contains(next)) {
             printDesignService.requireReviewed(order.getId());
-            if(!"ACCEPTED".equals(order.getFeasibilityStatus()) || !(order.getPaymentStatus()==PaymentStatus.PAID||order.getPaymentStatus()==PaymentStatus.SUCCESS))
+            if(!FeasibilityStatus.ACCEPTED.matches(order.getFeasibilityStatus()) || !(order.getPaymentStatus()==PaymentStatus.PAID||order.getPaymentStatus()==PaymentStatus.SUCCESS))
                 throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_ORDER_NOT_PAID","Accept and pay the workshop quote before production");
         }
     }

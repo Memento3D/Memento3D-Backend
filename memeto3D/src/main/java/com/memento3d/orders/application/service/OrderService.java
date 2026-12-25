@@ -18,6 +18,16 @@ public interface OrderService {
 
     void updateOrderStatusPaid(UUID orderId);
 
+    /**
+     * Cancels the order if its payment window has run out: it was created before {@code createdBefore}, is still
+     * unpaid and payable, and has no payment attempt opened after {@code attemptGraceCutoff} (a customer who is
+     * paying right now is left alone). Runs in its own transaction with the order row locked, so a payment that
+     * lands at the same moment wins and the order is not cancelled.
+     *
+     * @return true if the order was cancelled
+     */
+    boolean cancelIfPaymentWindowExpired(UUID orderId, java.time.Instant createdBefore, java.time.Instant attemptGraceCutoff);
+
     OrderResponse createOrder(CreateOrderRequest request, UUID userId);
 
     default OrderListResponse getUserOrders(UUID userId, Role userRole, int page, int limit) {

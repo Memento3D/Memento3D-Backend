@@ -5,7 +5,9 @@ import com.memento3d.orders.domain.model.OrderStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -22,6 +24,26 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     Optional<Order> findByIdAndUserId(UUID id, UUID userId);
 
     Optional<Order> findByOrderCode(String orderCode);
+
+    /**
+     * Ids of the oldest orders in the given statuses that were created before {@code cutoff} and are not paid
+     * (payment status null or not in {@code paidStatuses}). The caller re-checks every order under a row lock.
+     */
+    @Query("SELECT o.id FROM Order o WHERE o.status IN :statuses AND o.createdAt < :cutoff "
+            + "AND (o.paymentStatus IS NULL OR o.paymentStatus NOT IN :paidStatuses) ORDER BY o.createdAt ASC")
+    List<UUID> findUnpaidOrderIdsCreatedBefore(@Param("statuses") java.util.Collection<OrderStatus> statuses,
+                                               @Param("paidStatuses") java.util.Collection<com.memento3d.payment.domain.model.PaymentStatus> paidStatuses,
+                                               @Param("cutoff") java.time.Instant cutoff,
+                                               Pageable pageable);
+
+    /** Loads the order with a row lock (SELECT ... FOR UPDATE) so concurrent payment attempts are serialized. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT o FROM Order o WHERE o.id = :id")
+    Optional<Order> findByIdForUpdate(@Param("id") UUID id);
+
+    /** Next value of the order-code sequence (see V31 migration); guarantees a unique order-code suffix. */
+    @Query(value = "SELECT nextval('public.order_code_seq')", nativeQuery = true)
+    long nextOrderCodeSequence();
 
     Optional<Order> findByIdempotencyKey(String idempotencyKey);
     Optional<Order> findByUserIdAndIdempotencyKey(UUID userId,String idempotencyKey);

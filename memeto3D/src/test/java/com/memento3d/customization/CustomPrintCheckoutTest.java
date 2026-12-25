@@ -20,7 +20,7 @@ class CustomPrintCheckoutTest {
     final CartRepository carts=mock(CartRepository.class);
     final ModelCustomizationService models=mock(ModelCustomizationService.class);
     final PrintDesignService designs=mock(PrintDesignService.class);
-    final OrderServiceImpl service=new OrderServiceImpl(orders,null,carts,null,null,mock(PaymentTransactionRepository.class),null,null,null,null,null,models,designs);
+    final OrderServiceImpl service=new OrderServiceImpl(orders,carts,null,mock(PaymentTransactionRepository.class),null,null,null,null,null,models,designs,new com.fasterxml.jackson.databind.ObjectMapper(),mock(com.memento3d.shared.application.service.AuditLogService.class));
     final UUID user=UUID.randomUUID(),output=UUID.randomUUID(),fit=UUID.randomUUID(),scan=UUID.randomUUID();
     CreateOrderRequest request(){return CreateOrderRequest.builder().modelOutputId(output).fitResultId(fit).customizationRevision(3L)
         .requestedHeightCm(12).idempotencyKey("custom:"+UUID.randomUUID()).recipientName("Customer").phone("0901234567").shippingAddress("Test address").build();}
@@ -42,7 +42,7 @@ class CustomPrintCheckoutTest {
     }
     @Test void customOrderCannotPayOrEnterProductionBeforeQuoteAcceptanceAndPayment() {
         UUID id=UUID.randomUUID();var order=Order.builder().id(id).userId(user).scanId(scan).status(OrderStatus.PENDING).totalPrice(BigDecimal.ZERO).build();
-        when(orders.findById(id)).thenReturn(Optional.of(order));when(designs.isCustom(id)).thenReturn(true);
+        when(orders.findById(id)).thenReturn(Optional.of(order));when(orders.findByIdForUpdate(id)).thenReturn(Optional.of(order));when(designs.isCustom(id)).thenReturn(true);
         assertThrows(BusinessException.class,()->service.validateOrderForPayment(id,user));
         assertThrows(BusinessException.class,()->service.updateOrderStatus(id,OrderStatus.CONFIRMED,UUID.randomUUID(),Role.ROLE_MANAGER));
         verify(orders,never()).save(any());

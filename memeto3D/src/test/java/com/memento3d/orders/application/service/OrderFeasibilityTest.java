@@ -30,12 +30,15 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class OrderFeasibilityTest {
     @Mock private com.memento3d.customization.application.service.PrintDesignService printDesignService;
+    @Mock private com.memento3d.payment.infrastructure.persistence.repository.PaymentTransactionRepository paymentTransactionRepository;
 
     @Mock
     private OrderRepository orderRepository;
 
     @Mock
     private OutboxPublisherService outboxPublisher;
+
+    @org.mockito.Mock private com.memento3d.shared.application.service.AuditLogService auditLogService;
 
     @InjectMocks
     private OrderServiceImpl orderService;

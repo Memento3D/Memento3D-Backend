@@ -26,7 +26,6 @@ import com.memento3d.scans.domain.exception.ScanConflictException;
 import io.swagger.v3.oas.models.OpenAPI;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.Instant;
 import java.util.List;
@@ -137,7 +136,7 @@ class DtoAndModelTest {
         assertEquals(res1.getMessage(), res2.getMessage());
         assertEquals(res1.getUser(), res2.getUser());
 
-        RegisterResponse res3 = new RegisterResponse("Register successfully", userResponse, true, "mock-token");
+        RegisterResponse res3 = new RegisterResponse("Register successfully", userResponse, true);
         assertEquals("Register successfully", res3.getMessage());
     }
 
@@ -456,7 +455,6 @@ class DtoAndModelTest {
     @DisplayName("Test OpenApiConfig bean creation")
     void testOpenApiConfig() {
         OpenApiConfig openApiConfig = new OpenApiConfig();
-        ReflectionTestUtils.setField(openApiConfig, "serverPort", "8080");
         OpenAPI openAPI = openApiConfig.openAPI();
         assertNotNull(openAPI);
         assertEquals("Memento3D REST API", openAPI.getInfo().getTitle());

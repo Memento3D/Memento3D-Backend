@@ -61,6 +61,9 @@ class UploadStatusIntegrationTest {
     @Autowired private UploadChunkRepository uploadChunkRepository;
     @Autowired private BlacklistedTokenRepository blacklistedTokenRepository;
     @Autowired private com.memento3d.identity.infrastructure.persistence.repository.RefreshTokenRepository refreshTokenRepository;
+    @Autowired private com.memento3d.identity.infrastructure.persistence.repository.EmailVerificationTokenRepository emailVerificationTokenRepository;
+    @Autowired private com.memento3d.identity.infrastructure.persistence.repository.UserIdentityRepository userIdentityRepository;
+    @Autowired private com.memento3d.identity.infrastructure.persistence.repository.UserConsentRepository userConsentRepository;
     @Autowired(required = false) private com.memento3d.warehouse.infrastructure.persistence.repository.WarehouseMembershipRepository warehouseMembershipRepository;
 
     // ─── shared state (set up once per test class) ───────────────────────────
@@ -78,10 +81,20 @@ class UploadStatusIntegrationTest {
         if (warehouseMembershipRepository != null) {
             warehouseMembershipRepository.deleteAll();
         }
+        emailVerificationTokenRepository.deleteAll();
+        userIdentityRepository.deleteAll();
+        userConsentRepository.deleteAll();
         userRepository.deleteAll();
     }
 
     // ─── helpers ─────────────────────────────────────────────────────────────
+
+    private void markEmailVerified(String email) {
+        User user = userRepository.findByEmail(email.trim().toLowerCase()).orElseThrow();
+        user.setEmailVerified(true);
+        user.setStatus(com.memento3d.identity.domain.model.UserStatus.ACTIVE);
+        userRepository.save(user);
+    }
 
     /** Register + login and return the JWT. */
     private String registerAndLogin(String email) throws Exception {
@@ -92,8 +105,12 @@ class UploadStatusIntegrationTest {
                         .email(email)
                         .password("Password123!")
                         .fullName("Test User")
+                        .agreeTerms(true)
                         .build())))
                 .andExpect(status().isCreated());
+
+        // Registration now requires email verification before login.
+        markEmailVerified(email);
 
         // Login
         MvcResult result = mockMvc.perform(post("/api/auth/login")

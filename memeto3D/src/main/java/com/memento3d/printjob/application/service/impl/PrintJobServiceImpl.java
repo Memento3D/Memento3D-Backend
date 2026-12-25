@@ -83,6 +83,17 @@ public class PrintJobServiceImpl implements PrintJobService {
 
             if(request.getOrderItemId()!=null && order.getItems().stream().noneMatch(i->i.getId().equals(request.getOrderItemId())))
                 throw new BusinessException(HttpStatus.BAD_REQUEST,"ORDER_ITEM_MISMATCH","Order item does not belong to this order");
+            // Production must not start for an order that was cancelled or has not been paid.
+            if (order.getStatus() == com.memento3d.orders.domain.model.OrderStatus.CANCELLED
+                    || order.getStatus() == com.memento3d.orders.domain.model.OrderStatus.REFUNDED) {
+                throw new BusinessException(HttpStatus.CONFLICT, "ORDER_CLOSED",
+                        "Cannot create a print job for an order that is " + order.getStatus());
+            }
+            if ((order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid())
+                    && !isConfirmedCashOnDelivery(order)) {
+                throw new BusinessException(HttpStatus.CONFLICT, "ORDER_NOT_PAID",
+                        "Cannot create a print job for an order that has not been paid");
+            }
             if(printDesignService.isCustom(order.getId())) {
                 entityManager.lock(order,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
                 if(order.getStatus()!=com.memento3d.orders.domain.model.OrderStatus.PROCESSING
@@ -510,6 +521,38 @@ public class PrintJobServiceImpl implements PrintJobService {
         return PrintJobConsumptionResponse.fromEntity(consumption);
     }
 
+    /** Statuses in which no material has been issued and the machine has not started: safe to cancel automatically. */
+    private static final java.util.Set<PrintJobStatus> UNSTARTED_STATUSES = java.util.EnumSet.of(
+            PrintJobStatus.CREATED,
+            PrintJobStatus.PENDING_MODEL_PREPARATION,
+            PrintJobStatus.AWAITING_SLICING,
+            PrintJobStatus.READY_FOR_PRINTING,
+            PrintJobStatus.RESERVED);
+
+    @Override
+    @Transactional
+    public int cancelUnstartedJobsForOrder(UUID orderId, UUID actorId) {
+        int cancelled = 0;
+        for (PrintJob job : printJobRepository.findByOrderId(orderId)) {
+            PrintJobStatus status = job.getStatus();
+            if (!UNSTARTED_STATUSES.contains(status)) {
+                if (status != PrintJobStatus.CANCELLED && status != PrintJobStatus.COMPLETED && status != PrintJobStatus.FAILED) {
+                    log.warn("Order {} was cancelled but print job {} is already {}; it needs manual handling",
+                            orderId, job.getJobNumber(), status);
+                }
+                continue;
+            }
+            if (status == PrintJobStatus.RESERVED && reservationRepository.existsByPrintJobIdAndStatus(job.getId(), "ACTIVE")) {
+                releaseReservation(job.getId(), actorId);
+            }
+            job.setStatus(PrintJobStatus.CANCELLED);
+            printJobRepository.save(job);
+            publishPrintJobEvent(job, "PRINT_JOB_UPDATED", java.util.Map.of("action", "CANCELLED_BY_ORDER"));
+            cancelled++;
+        }
+        return cancelled;
+    }
+
     private void publishPrintJobEvent(PrintJob job, String eventType, java.util.Map<String, Object> extra) {
         if (job == null || job.getId() == null) {
             return;
@@ -532,5 +575,16 @@ public class PrintJobServiceImpl implements PrintJobService {
         } catch (Exception e) {
             log.warn("Failed to publish outbox event for print job {}: {}", job.getId(), e.getMessage());
         }
+    }
+
+    /**
+     * A cash-on-delivery order is paid to the courier on delivery, so once staff have confirmed it (it left PENDING,
+     * which needs an open CASH payment) it may be printed while its payment is still PENDING.
+     */
+    private static boolean isConfirmedCashOnDelivery(com.memento3d.orders.domain.model.Order order) {
+        return order.getPaymentMethod() == com.memento3d.payment.domain.model.PaymentMethod.CASH
+                && order.getPaymentStatus() == com.memento3d.payment.domain.model.PaymentStatus.PENDING
+                && order.getStatus() != com.memento3d.orders.domain.model.OrderStatus.PENDING
+                && order.getStatus() != com.memento3d.orders.domain.model.OrderStatus.PENDING_PAYMENT;
     }
 }

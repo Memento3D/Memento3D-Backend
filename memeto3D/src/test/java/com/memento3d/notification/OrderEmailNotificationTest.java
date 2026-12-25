@@ -341,13 +341,13 @@ class OrderEmailNotificationTest {
                 null,
                 null,
                 null,
-                null,
-                null,
                 entitlementService,
                 outboxPublisher,
                 null,
                 applicationEventPublisher,
-                null, mock(com.memento3d.customization.application.service.PrintDesignService.class)
+                null, mock(com.memento3d.customization.application.service.PrintDesignService.class),
+                new com.fasterxml.jackson.databind.ObjectMapper(),
+                mock(com.memento3d.shared.application.service.AuditLogService.class)
         );
 
         // Transition from PRINTING -> READY (3D printing finished, but not delivered/completed yet)
@@ -365,6 +365,7 @@ class OrderEmailNotificationTest {
                 .id(orderId)
                 .userId(customerId)
                 .status(OrderStatus.SHIPPED)
+                .paymentStatus(com.memento3d.payment.domain.model.PaymentStatus.PAID)
                 .build();
 
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(shippedOrder));
@@ -376,13 +377,13 @@ class OrderEmailNotificationTest {
                 null,
                 null,
                 null,
-                null,
-                null,
                 entitlementService,
                 outboxPublisher,
                 null,
                 applicationEventPublisher,
-                null, mock(com.memento3d.customization.application.service.PrintDesignService.class)
+                null, mock(com.memento3d.customization.application.service.PrintDesignService.class),
+                new com.fasterxml.jackson.databind.ObjectMapper(),
+                mock(com.memento3d.shared.application.service.AuditLogService.class)
         );
 
         // Transition SHIPPED -> DELIVERED

@@ -28,5 +28,7 @@ public class UpdateProductRequest {
     private List<String> images;
     private Boolean active;
     private Boolean featured;
+
+    private Boolean requiresPersonalModel;
     private ProductAvailability availability;
 }

@@ -34,6 +34,7 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
     private final UserConsentRepository userConsentRepository;
     private final HttpCookieOAuth2AuthorizationRequestRepository authorizationRequestRepository;
     private final CustomOAuth2UserService customOAuth2UserService;
+    private final OAuth2RedirectUriValidator redirectUriValidator;
 
     @Value("${app.oauth2.authorized-redirect-uri:http://localhost:5173/oauth2/redirect}")
     private String defaultRedirectUri;
@@ -54,8 +55,10 @@ public class OAuth2AuthenticationSuccessHandler extends SimpleUrlAuthenticationS
 
     protected String determineTargetUrl(HttpServletRequest request, HttpServletResponse response,
                                         Authentication authentication) {
+        // Never send tokens to a redirect target that is not explicitly allowed.
         Optional<String> redirectUri = CookieUtils.getCookie(request, REDIRECT_URI_PARAM_COOKIE_NAME)
-                .map(Cookie::getValue);
+                .map(Cookie::getValue)
+                .filter(redirectUriValidator::isAuthorized);
 
         String targetUrl = redirectUri.orElse(defaultRedirectUri);
 

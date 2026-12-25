@@ -60,6 +60,8 @@ class OrderCheckoutTest {
     @Mock
     private PaymentTransactionRepository paymentTransactionRepository;
 
+    @org.mockito.Mock private com.memento3d.shared.application.service.AuditLogService auditLogService;
+
     @InjectMocks
     private OrderServiceImpl orderService;
 
@@ -76,6 +78,7 @@ class OrderCheckoutTest {
                 .name("Standard Keepsake Desk Sculpture")
                 .price(new BigDecimal("350000"))
                 .active(true)
+                .requiresPersonalModel(false)
                 .availability(ProductAvailability.AVAILABLE)
                 .build();
 

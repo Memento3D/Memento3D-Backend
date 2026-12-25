@@ -95,6 +95,10 @@ cloudinary:
   api-secret: ${CLOUDINARY_API_SECRET:dev-secret-key-1234567890}
 
 app:
+  seed:
+    demo-data:
+      # Creates demo accounts with password 123456. Keep false in production.
+      enabled: ${SEED_DEMO_DATA:false}
   model-storage:
     provider: ${MODEL_STORAGE_PROVIDER:cloudinary}
     b2:
@@ -127,11 +131,14 @@ app:
     user-ttl-hours: ${USER_CACHE_TTL_HOURS:1}
     scan-status-ttl-hours: ${SCAN_STATUS_CACHE_TTL_HOURS:6}
   jwt:
-    secret: ${JWT_SECRET:404E635266556A586E3272357538782F413F4428472B4B6250645367566B5970}
+    # Required: no default, so the app refuses to start without a real secret.
+    secret: ${JWT_SECRET}
     # 3600000 ms = 1 hour
     expiration-ms: ${JWT_EXPIRATION:3600000}
   oauth2:
     authorized-redirect-uri: ${OAUTH2_REDIRECT_URI:http://localhost:5173/oauth2/redirect}
+    # Extra allowed post-login redirect URIs (comma separated), e.g. the production web URL.
+    authorized-redirect-uris: ${OAUTH2_AUTHORIZED_REDIRECT_URIS:}
     cookie-expire-seconds: 180
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:3000,http://localhost:8080}

@@ -168,8 +168,13 @@ public class PricingEngineServiceImpl implements PricingEngineService {
             throw new BusinessException(HttpStatus.BAD_REQUEST, "PRICE_TAMPERING_DETECTED", "Submitted price does not match verified server quote.");
         }
 
+        // The checks above are a fast path only: two requests can pass them at the same time. The single UPDATE
+        // decides who really consumes the quote; the loser must be rejected.
+        if (priceQuoteRepository.markUsedIfUnused(quote.getId()) == 0) {
+            throw new BusinessException(HttpStatus.CONFLICT, "QUOTE_ALREADY_USED", "This quote has already been consumed for checkout.");
+        }
         quote.setIsUsed(true);
-        return priceQuoteRepository.save(quote);
+        return quote;
     }
 
     @Override

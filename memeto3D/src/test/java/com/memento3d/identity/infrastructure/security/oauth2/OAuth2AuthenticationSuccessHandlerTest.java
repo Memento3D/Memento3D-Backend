@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -43,6 +44,10 @@ class OAuth2AuthenticationSuccessHandlerTest {
 
     @Mock
     private com.memento3d.identity.infrastructure.persistence.repository.UserConsentRepository userConsentRepository;
+
+    @Spy
+    private OAuth2RedirectUriValidator redirectUriValidator =
+            new OAuth2RedirectUriValidator("http://localhost:3000/oauth2/redirect", "");
 
     @Mock
     private Authentication authentication;
@@ -108,5 +113,25 @@ class OAuth2AuthenticationSuccessHandlerTest {
         assertTrue(targetUrl.contains("refreshToken=mock-refresh-token"));
         assertTrue(targetUrl.contains("onboarding=true"));
         verify(customOAuth2UserService).processUserFromOAuth2(genericOAuth2User, "google");
+    }
+
+    @Test
+    @DisplayName("determineTargetUrl ignores an unauthorized redirect_uri cookie and never sends tokens there")
+    void testDetermineTargetUrlRejectsUnauthorizedRedirect() {
+        when(authentication.getPrincipal()).thenReturn(userDetails);
+        when(jwtService.generateToken(testUser)).thenReturn("mock-access-jwt");
+        when(refreshTokenService.createRefreshToken(testUser)).thenReturn("mock-refresh-token");
+        when(userConsentRepository.existsByUserIdAndConsentTypeAndDocumentVersionAndAcceptedTrue(any(), any(), any())).thenReturn(true);
+
+        MockHttpServletRequest request = new MockHttpServletRequest();
+        request.setCookies(new jakarta.servlet.http.Cookie(
+                HttpCookieOAuth2AuthorizationRequestRepository.REDIRECT_URI_PARAM_COOKIE_NAME,
+                "https://evil.example.com/steal"));
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        String targetUrl = successHandler.determineTargetUrl(request, response, authentication);
+
+        assertTrue(targetUrl.startsWith("http://localhost:3000/oauth2/redirect"));
+        assertFalse(targetUrl.contains("evil.example.com"));
     }
 }

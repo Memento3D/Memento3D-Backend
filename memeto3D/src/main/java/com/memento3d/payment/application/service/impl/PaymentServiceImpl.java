@@ -40,6 +40,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -79,10 +80,19 @@ public class PaymentServiceImpl implements PaymentService {
             throw new PaymentAlreadyPaidException("Order has already been successfully paid");
         }
 
-        // Idempotency / Double-click check: return existing pending transaction if recently created
-        Optional<PaymentTransaction> existingPending = transactionRepository.findFirstByOrderIdAndStatus(
+        // Idempotency / Double-click check: return the existing pending transaction for the same method. The order row
+        // is locked (validateOrderForPayment), so concurrent requests are serialized and the second one sees the first.
+        List<PaymentTransaction> openTransactions = transactionRepository.findByOrderIdAndStatus(
                 order.getId(), PaymentStatus.PENDING);
-        if (existingPending.isPresent() && existingPending.get().getPaymentMethod() == request.getPaymentMethod()) {
+        // A transaction is only reusable if it still asks for the order's CURRENT total; otherwise the customer
+        // would pay a stale amount (for example after a workshop re-quote), so it is cancelled and replaced.
+        Optional<PaymentTransaction> existingPending = openTransactions.stream()
+                .filter(tx -> tx.getPaymentMethod() == request.getPaymentMethod())
+                .filter(tx -> tx.getAmount() != null && tx.getAmount().compareTo(order.getTotalPrice()) == 0)
+                .findFirst();
+        // Any other open attempt (another method, or a duplicate) must not stay payable next to the one we return/create.
+        cancelSupersededPendingTransactions(openTransactions, existingPending.orElse(null));
+        if (existingPending.isPresent()) {
             PaymentTransaction existingTx = existingPending.get();
             log.info("Returning existing pending payment transaction ID={} to prevent duplicate", existingTx.getId());
             return PaymentResponse.builder()
@@ -115,6 +125,9 @@ public class PaymentServiceImpl implements PaymentService {
                 .build();
 
         transaction = transactionRepository.save(transaction);
+        // The order records the method of its current payment attempt, so a switch away from cash on delivery is not
+        // later mistaken for an open COD order.
+        order.setPaymentMethod(request.getPaymentMethod());
 
         // Fraud & velocity risk assessment
         if (fraudDetectorService != null) {
@@ -127,7 +140,7 @@ public class PaymentServiceImpl implements PaymentService {
 
         // CASH Method: no external gateway call required
         if (request.getPaymentMethod() == PaymentMethod.CASH) {
-            order.setPaymentMethod(PaymentMethod.CASH);
+            // order.paymentMethod is set above for every method
             log.info("Created CASH payment transaction ID={} for order ID={}", transaction.getId(), order.getId());
             publishPaymentStatusEvent(transaction);
             return PaymentResponse.builder()
@@ -238,6 +251,23 @@ public class PaymentServiceImpl implements PaymentService {
                 .build();
     }
 
+    /**
+     * Cancels every open (PENDING) transaction except {@code keep}. A customer who switches payment method must not
+     * be able to pay twice. A gateway callback that still arrives for a cancelled attempt is handled by the IPN
+     * flow: if the order was already paid by another transaction it is queued for refund.
+     */
+    private void cancelSupersededPendingTransactions(List<PaymentTransaction> openTransactions, PaymentTransaction keep) {
+        for (PaymentTransaction tx : openTransactions) {
+            if (keep != null && tx.getId().equals(keep.getId())) {
+                continue;
+            }
+            tx.markCancelled("Superseded by a new payment attempt");
+            transactionRepository.save(tx);
+            publishPaymentStatusEvent(tx);
+            log.info("Cancelled superseded pending payment transaction ID={} for order ID={}", tx.getId(), tx.getOrderId());
+        }
+    }
+
     @Override
     @Transactional
     public PaymentStatusResponse cancelPayment(UUID paymentId, UUID userId, Role role) {
@@ -252,6 +282,16 @@ public class PaymentServiceImpl implements PaymentService {
 
         if (transaction.isTerminal()) {
             throw new PaymentException("Cannot cancel payment in terminal state: " + transaction.getStatus());
+        }
+
+        // A cash-on-delivery transaction is the order's promise to pay the courier. Cancelling it alone left the order
+        // PENDING with nothing to pay or confirm. The order is cancelled instead, or the customer picks another method
+        // (createPayment then supersedes the cash transaction).
+        if (transaction.getPaymentMethod() == PaymentMethod.CASH) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "COD_PAYMENT_NOT_CANCELLABLE",
+                    "Không thể hủy riêng giao dịch thanh toán khi nhận hàng. Hãy hủy đơn hàng hoặc chọn phương thức thanh toán khác.");
         }
 
         transaction.markCancelled("Cancelled by user request");
@@ -365,7 +405,9 @@ public class PaymentServiceImpl implements PaymentService {
 
         if (!validMac) {
             log.error("Invalid ZaloPay callback MAC");
-            return ZaloPayCallbackResponse.fail("Invalid MAC signature");
+            // Same as the MoMo IPN: a callback that fails signature verification is answered with HTTP 400
+            // (PaymentSecurityException is mapped by GlobalExceptionHandler) instead of a 200 "fail" body.
+            throw new PaymentSecurityException("Invalid ZaloPay callback MAC");
         }
 
         ZaloPayCallbackData data;

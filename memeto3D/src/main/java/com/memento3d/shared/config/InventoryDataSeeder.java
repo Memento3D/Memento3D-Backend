@@ -52,6 +52,7 @@ import com.memento3d.warehouse.infrastructure.persistence.repository.WarehouseRe
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -59,7 +60,12 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.util.*;
 
+/**
+ * Seeds demo users (password 123456), warehouses, products and orders.
+ * Off by default: enable only in dev/demo with SEED_DEMO_DATA=true, never in production.
+ */
 @Component
+@ConditionalOnProperty(name = "app.seed.demo-data.enabled", havingValue = "true")
 @Slf4j
 public class InventoryDataSeeder implements CommandLineRunner {
 
