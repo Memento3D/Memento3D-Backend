@@ -23,7 +23,6 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,7 +53,6 @@ class VnpaySupersedePendingTest {
         Order order = Order.builder().id(orderId).orderCode("ORD-1").userId(userId).totalPrice(new BigDecimal("100000"))
                 .currency("VND").status(OrderStatus.PENDING).paymentStatus(PaymentStatus.PENDING).build();
         when(orderService.validateOrderForPayment(orderId, userId)).thenReturn(order);
-        when(transactionRepository.findFirstByOrderIdAndStatus(any(), any())).thenReturn(Optional.empty());
         PaymentTransaction earlierVnpay = open(orderId, userId, PaymentMethod.VNPAY);
         PaymentTransaction momo = open(orderId, userId, PaymentMethod.MOMO);
         when(transactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING)).thenReturn(List.of(earlierVnpay, momo));

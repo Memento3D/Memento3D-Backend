@@ -66,7 +66,10 @@ public class AdminPaymentController {
         Specification<PaymentTransaction> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             if (status != null) {
-                predicates.add(cb.equal(root.get("status"), status));
+                // Collected money may be stored as PAID or, in older rows, SUCCESS: either filter must list both.
+                predicates.add(status.isPaid()
+                        ? root.get("status").in(PaymentStatus.paidStatuses())
+                        : cb.equal(root.get("status"), status));
             }
             if (paymentMethod != null) {
                 predicates.add(cb.equal(root.get("paymentMethod"), paymentMethod));

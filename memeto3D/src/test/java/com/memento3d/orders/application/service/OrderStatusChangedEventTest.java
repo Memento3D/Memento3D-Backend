@@ -63,6 +63,7 @@ class OrderStatusChangedEventTest {
         verify(outboxPublisher).publish(eq("ORDER"), eq(order.getId().toString()), eq("ORDER_STATUS_CHANGED"), payload.capture());
         assertEquals(order.getId(), payload.getValue().get("orderId"));
         assertEquals(userId, payload.getValue().get("userId"));
+        assertEquals("PENDING", payload.getValue().get("oldStatus"));
         assertEquals("CANCELLED", payload.getValue().get("status"));
         assertEquals("CANCELLED", payload.getValue().get("paymentStatus"));
     }

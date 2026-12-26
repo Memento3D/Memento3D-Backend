@@ -97,6 +97,7 @@ public class RefundSettlementService {
         outboxPublisher.publish("ORDER", order.getId().toString(), "ORDER_STATUS_CHANGED", Map.of(
                 "orderId", order.getId(),
                 "userId", order.getUserId(),
+                "oldStatus", previousStatus.name(),
                 "status", order.getStatus().name(),
                 "paymentStatus", order.getPaymentStatus().name()));
     }

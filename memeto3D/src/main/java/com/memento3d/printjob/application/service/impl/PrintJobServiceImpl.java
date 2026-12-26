@@ -97,7 +97,7 @@ public class PrintJobServiceImpl implements PrintJobService {
             if(printDesignService.isCustom(order.getId())) {
                 entityManager.lock(order,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
                 if(order.getStatus()!=com.memento3d.orders.domain.model.OrderStatus.PROCESSING
-                    || !(order.getPaymentStatus()==com.memento3d.payment.domain.model.PaymentStatus.PAID || order.getPaymentStatus()==com.memento3d.payment.domain.model.PaymentStatus.SUCCESS)
+                    || order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid()
                     || !"ACCEPTED".equals(order.getFeasibilityStatus()))
                     throw new BusinessException(HttpStatus.CONFLICT,"CUSTOM_ORDER_NOT_PRINTABLE","Custom order must be accepted, paid and PROCESSING");
                 request.setModelVersionId(printDesignService.requirePrintable(order.getId(),request.getOrderItemId(),request.getModelVersionId()));

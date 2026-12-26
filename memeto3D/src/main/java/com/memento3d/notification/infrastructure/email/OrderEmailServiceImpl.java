@@ -202,9 +202,8 @@ public class OrderEmailServiceImpl implements OrderEmailService {
 
         // Payment status & method text
         String paymentMethodStr = order.getPaymentMethod() != null ? order.getPaymentMethod().name() : "Chưa xác định";
-        String paymentStatusStr = order.getPaymentStatus() != null ? order.getPaymentStatus().name() : "PENDING";
         context.setVariable("paymentMethodText", paymentMethodStr);
-        context.setVariable("paymentStatusText", "PAID".equalsIgnoreCase(paymentStatusStr) || "SUCCESS".equalsIgnoreCase(paymentStatusStr)
+        context.setVariable("paymentStatusText", order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()
                 ? "Đã thanh toán" : "Chờ thanh toán");
 
         // Price formatting

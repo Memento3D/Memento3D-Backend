@@ -185,7 +185,7 @@ public class OrderResponse {
         }
 
         BigDecimal paid = BigDecimal.ZERO;
-        if (order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.SUCCESS) {
+        if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()) {
             paid = order.getTotalPrice();
         }
         BigDecimal remaining = order.getTotalPrice() != null ? order.getTotalPrice().subtract(paid).max(BigDecimal.ZERO) : BigDecimal.ZERO;

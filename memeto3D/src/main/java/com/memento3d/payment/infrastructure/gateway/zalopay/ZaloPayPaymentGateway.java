@@ -171,7 +171,7 @@ public class ZaloPayPaymentGateway implements PaymentGateway {
                 ZaloPayQueryResponse response = objectMapper.readValue(httpResponse.body(), ZaloPayQueryResponse.class);
                 PaymentStatus status;
                 if (response.getReturnCode() == 1) {
-                    status = PaymentStatus.SUCCESS;
+                    status = PaymentStatus.PAID;
                 } else if (response.getReturnCode() == 3 || response.isProcessing()) {
                     status = PaymentStatus.PROCESSING;
                 } else {
@@ -184,7 +184,7 @@ public class ZaloPayPaymentGateway implements PaymentGateway {
                         .amount(java.math.BigDecimal.valueOf(response.getAmount()))
                         .responseCode(String.valueOf(response.getReturnCode()))
                         .message(response.getReturnMessage())
-                        .paidAt(status == PaymentStatus.SUCCESS ? Instant.now() : null)
+                        .paidAt(status.isPaid() ? Instant.now() : null)
                         .build();
             } else {
                 throw new PaymentGatewayException("ZaloPay query responded with HTTP status " + httpResponse.statusCode());

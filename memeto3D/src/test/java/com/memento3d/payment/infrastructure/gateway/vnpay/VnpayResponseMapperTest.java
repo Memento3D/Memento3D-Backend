@@ -20,7 +20,7 @@ class VnpayResponseMapperTest {
     @DisplayName("Should map code 00 to SUCCESS when transactionStatus is 00")
     void testMapSuccess() {
         PaymentStatus status = mapper.mapResponseCodeToStatus("00", "00");
-        assertThat(status).isEqualTo(PaymentStatus.SUCCESS);
+        assertThat(status).isEqualTo(PaymentStatus.PAID);
     }
 
     @Test

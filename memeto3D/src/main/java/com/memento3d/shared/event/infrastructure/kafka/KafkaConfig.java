@@ -88,6 +88,8 @@ public class KafkaConfig {
         configProps.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers);
         configProps.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
         configProps.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class);
+        // Without a broker, send() would otherwise block 60 seconds per event before the direct-delivery fallback runs.
+        configProps.put(ProducerConfig.MAX_BLOCK_MS_CONFIG, 3000);
         return new DefaultKafkaProducerFactory<>(configProps);
     }
 

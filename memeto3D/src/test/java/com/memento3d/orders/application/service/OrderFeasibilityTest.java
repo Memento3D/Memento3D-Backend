@@ -20,6 +20,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -39,6 +40,7 @@ class OrderFeasibilityTest {
     private OutboxPublisherService outboxPublisher;
 
     @org.mockito.Mock private com.memento3d.shared.application.service.AuditLogService auditLogService;
+    @Mock private org.springframework.context.ApplicationEventPublisher applicationEventPublisher;
 
     @InjectMocks
     private OrderServiceImpl orderService;
@@ -108,6 +110,21 @@ class OrderFeasibilityTest {
         assertNotNull(scanOrder.getReviewedAt());
 
         verify(outboxPublisher).publish(eq("ORDER"), eq(orderId.toString()), eq("ORDER_FEASIBILITY_REVIEWED"), any());
+    }
+
+    @Test
+    @DisplayName("Rejecting a model cancels the order and announces the cancellation to the customer")
+    void testReviewFeasibility_RejectedPublishesCancellation() {
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(scanOrder));
+        when(orderRepository.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
+
+        orderService.reviewFeasibility(orderId, OrderFeasibilityReviewRequest.builder()
+                .decision("REJECTED").notes("Mô hình không in được").build(), managerId, Role.ROLE_MANAGER);
+
+        assertEquals(OrderStatus.CANCELLED, scanOrder.getStatus());
+        verify(outboxPublisher).publish(eq("ORDER"), eq(orderId.toString()), eq("ORDER_STATUS_CHANGED"),
+                argThat((Map<String, Object> payload) -> "CANCELLED".equals(payload.get("status"))
+                        && !"CANCELLED".equals(payload.get("oldStatus"))));
     }
 
     @Test

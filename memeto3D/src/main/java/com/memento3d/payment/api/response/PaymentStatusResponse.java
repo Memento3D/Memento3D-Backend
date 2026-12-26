@@ -26,7 +26,7 @@ public class PaymentStatusResponse {
     @Schema(description = "Payment method", example = "MOMO")
     private PaymentMethod paymentMethod;
 
-    @Schema(description = "Payment status", example = "SUCCESS")
+    @Schema(description = "Payment status", example = "PAID")
     private PaymentStatus status;
 
     @Schema(description = "Amount", example = "50000.00")

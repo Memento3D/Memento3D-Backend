@@ -22,7 +22,6 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
-import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,8 +59,6 @@ class PaymentCreationCharacterizationTest {
         order = Order.builder().id(orderId).userId(userId).totalPrice(new BigDecimal("100000")).currency("VND")
                 .status(OrderStatus.PENDING).paymentStatus(PaymentStatus.PENDING).build();
         lenient().when(orderService.validateOrderForPayment(orderId, userId)).thenReturn(order);
-        lenient().when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS)).thenReturn(Optional.empty());
-        lenient().when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PAID)).thenReturn(Optional.empty());
         lenient().when(transactionRepository.save(any(PaymentTransaction.class))).thenAnswer(i -> {
             PaymentTransaction t = i.getArgument(0);
             if (t.getId() == null) {

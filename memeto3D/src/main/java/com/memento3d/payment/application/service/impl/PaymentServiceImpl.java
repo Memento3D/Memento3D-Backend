@@ -71,12 +71,8 @@ public class PaymentServiceImpl implements PaymentService {
 
         Order order = orderService.validateOrderForPayment(request.getOrderId(), userId);
 
-        Optional<PaymentTransaction> existingSuccess = transactionRepository.findFirstByOrderIdAndStatus(
-                order.getId(), PaymentStatus.SUCCESS);
-        if (existingSuccess.isEmpty()) {
-            existingSuccess = transactionRepository.findFirstByOrderIdAndStatus(order.getId(), PaymentStatus.PAID);
-        }
-        if (existingSuccess.isPresent() || order.getPaymentStatus() == PaymentStatus.PAID) {
+        if ((order.getPaymentStatus() != null && order.getPaymentStatus().isPaid())
+                || transactionRepository.existsByOrderIdAndStatusIn(order.getId(), PaymentStatus.paidStatuses())) {
             throw new PaymentAlreadyPaidException("Order has already been successfully paid");
         }
 
@@ -220,7 +216,7 @@ public class PaymentServiceImpl implements PaymentService {
                 if (queryResponse != null && queryResponse.getStatus() != null && queryResponse.getStatus() != transaction.getStatus()) {
                     log.info("Reconciled transaction {} status from {} to {}",
                             transaction.getId(), transaction.getStatus(), queryResponse.getStatus());
-                    if (queryResponse.getStatus() == PaymentStatus.SUCCESS) {
+                    if (queryResponse.getStatus().isPaid()) {
                         transaction.markSuccess(queryResponse.getProviderTransactionId(), queryResponse.getPaidAt());
                         orderService.updateOrderStatusPaid(transaction.getOrderId());
                     } else if (queryResponse.getStatus() == PaymentStatus.FAILED) {
@@ -318,7 +314,7 @@ public class PaymentServiceImpl implements PaymentService {
             throw new InvalidPaymentMethodException("Only CASH payment transactions can be confirmed manually. Transaction method is " + transaction.getPaymentMethod());
         }
 
-        if (transaction.getStatus() == PaymentStatus.PAID || transaction.getStatus() == PaymentStatus.SUCCESS) {
+        if (transaction.getStatus() != null && transaction.getStatus().isPaid()) {
             log.info("Cash payment transaction {} is already confirmed", paymentId);
             return PaymentStatusResponse.fromEntity(transaction);
         }

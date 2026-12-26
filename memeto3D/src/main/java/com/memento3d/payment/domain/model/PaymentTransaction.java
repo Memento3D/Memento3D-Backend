@@ -134,9 +134,7 @@ public class PaymentTransaction {
 
     /** The money was collected, whether or not it has been refunded since: a repeated callback must change nothing. */
     public boolean isSettled() {
-        return this.status == PaymentStatus.SUCCESS
-                || this.status == PaymentStatus.PAID
-                || this.status == PaymentStatus.REFUNDED;
+        return this.status != null && (this.status.isPaid() || this.status == PaymentStatus.REFUNDED);
     }
 
     public boolean isTerminal() {
@@ -147,7 +145,7 @@ public class PaymentTransaction {
     }
 
     public void markSuccess(String providerTransactionId, Instant paidAt) {
-        this.status = PaymentStatus.SUCCESS;
+        this.status = PaymentStatus.PAID;
         this.providerTransactionId = providerTransactionId;
         this.paidAt = paidAt != null ? paidAt : Instant.now();
         this.failureCode = null;
@@ -156,7 +154,7 @@ public class PaymentTransaction {
 
     public void markVnpaySuccess(String gatewayTransactionNo, String responseCode, String gatewayStatus,
                                 String bankCode, String cardType, Instant paidAt) {
-        this.status = PaymentStatus.SUCCESS;
+        this.status = PaymentStatus.PAID;
         this.providerTransactionId = gatewayTransactionNo;
         this.responseCode = responseCode;
         this.gatewayStatus = gatewayStatus;

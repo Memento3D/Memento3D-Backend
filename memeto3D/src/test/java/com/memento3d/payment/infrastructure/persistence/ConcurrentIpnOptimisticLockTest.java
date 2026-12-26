@@ -92,7 +92,7 @@ class ConcurrentIpnOptimisticLockTest {
 
             assertEquals(1, committed);
             assertEquals(1, rejected);
-            assertEquals(PaymentStatus.SUCCESS, transactionRepository.findById(transactionId).orElseThrow().getStatus());
+            assertEquals(PaymentStatus.PAID, transactionRepository.findById(transactionId).orElseThrow().getStatus());
         } finally {
             pool.shutdownNow();
         }

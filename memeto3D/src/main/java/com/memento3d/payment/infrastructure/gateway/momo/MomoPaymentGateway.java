@@ -173,7 +173,7 @@ public class MomoPaymentGateway implements PaymentGateway {
                 MomoQueryResponse response = objectMapper.readValue(httpResponse.body(), MomoQueryResponse.class);
                 PaymentStatus status;
                 if (response.getResultCode() == 0) {
-                    status = PaymentStatus.SUCCESS;
+                    status = PaymentStatus.PAID;
                 } else if (response.getResultCode() == 9000 || response.getResultCode() == 1000) {
                     status = PaymentStatus.PROCESSING;
                 } else {
@@ -186,7 +186,7 @@ public class MomoPaymentGateway implements PaymentGateway {
                         .amount(java.math.BigDecimal.valueOf(response.getAmount()))
                         .responseCode(String.valueOf(response.getResultCode()))
                         .message(response.getMessage())
-                        .paidAt(status == PaymentStatus.SUCCESS ? Instant.now() : null)
+                        .paidAt(status.isPaid() ? Instant.now() : null)
                         .build();
             } else {
                 throw new PaymentGatewayException("MoMo query API responded with HTTP status " + httpResponse.statusCode());

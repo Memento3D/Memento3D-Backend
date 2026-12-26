@@ -111,8 +111,6 @@ class PaymentServiceImplTest {
                 .build();
 
         when(orderService.validateOrderForPayment(orderId, userId)).thenReturn(mockOrder);
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS))
-                .thenReturn(Optional.empty());
 
         PaymentTransaction savedTx = PaymentTransaction.builder()
                 .id(UUID.randomUUID())
@@ -154,8 +152,6 @@ class PaymentServiceImplTest {
                 .build();
 
         when(orderService.validateOrderForPayment(orderId, userId)).thenReturn(mockOrder);
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS))
-                .thenReturn(Optional.empty());
 
         PaymentTransaction savedTx = PaymentTransaction.builder()
                 .id(UUID.randomUUID())
@@ -195,8 +191,7 @@ class PaymentServiceImplTest {
                 .build();
 
         when(orderService.validateOrderForPayment(orderId, userId)).thenReturn(mockOrder);
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS))
-                .thenReturn(Optional.of(PaymentTransaction.builder().status(PaymentStatus.SUCCESS).build()));
+        when(transactionRepository.existsByOrderIdAndStatusIn(orderId, PaymentStatus.paidStatuses())).thenReturn(true);
 
         assertThrows(PaymentException.class, () -> paymentService.createPayment(request, userId));
         verify(gatewayFactory, never()).getGateway(any());
@@ -211,8 +206,6 @@ class PaymentServiceImplTest {
                 .build();
 
         when(orderService.validateOrderForPayment(orderId, userId)).thenReturn(mockOrder);
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS))
-                .thenReturn(Optional.empty());
 
         PaymentTransaction savedTx = PaymentTransaction.builder()
                 .id(UUID.randomUUID())
@@ -273,7 +266,7 @@ class PaymentServiceImplTest {
 
         assertNotNull(response);
         assertEquals(0, response.getResultCode());
-        assertEquals(PaymentStatus.SUCCESS, tx.getStatus());
+        assertEquals(PaymentStatus.PAID, tx.getStatus());
         assertEquals("987654321", tx.getProviderTransactionId());
         verify(orderService).updateOrderStatusPaid(orderId);
         verify(transactionRepository).save(tx);
@@ -378,7 +371,7 @@ class PaymentServiceImplTest {
 
         assertNotNull(response);
         assertEquals(1, response.getReturnCode());
-        assertEquals(PaymentStatus.SUCCESS, tx.getStatus());
+        assertEquals(PaymentStatus.PAID, tx.getStatus());
         assertEquals("888888", tx.getProviderTransactionId());
         verify(orderService).updateOrderStatusPaid(orderId);
     }
@@ -474,7 +467,7 @@ class PaymentServiceImplTest {
         PaymentStatusResponse response = paymentService.getPaymentStatus(paymentId, userId, Role.ROLE_USER);
 
         assertNotNull(response);
-        assertEquals(PaymentStatus.SUCCESS, response.getStatus());
+        assertEquals(PaymentStatus.PAID, response.getStatus());
         verify(orderService).updateOrderStatusPaid(orderId);
     }
 }

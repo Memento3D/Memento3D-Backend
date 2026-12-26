@@ -61,12 +61,8 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
         Order order = orderService.validateOrderForPayment(request.getOrderId(), userId);
 
         // 2. Reject if order is already paid (409 Conflict)
-        Optional<PaymentTransaction> existingSuccess = transactionRepository.findFirstByOrderIdAndStatus(
-                order.getId(), PaymentStatus.SUCCESS);
-        if (existingSuccess.isEmpty()) {
-            existingSuccess = transactionRepository.findFirstByOrderIdAndStatus(order.getId(), PaymentStatus.PAID);
-        }
-        if (existingSuccess.isPresent() || order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.SUCCESS) {
+        if ((order.getPaymentStatus() != null && order.getPaymentStatus().isPaid())
+                || transactionRepository.existsByOrderIdAndStatusIn(order.getId(), PaymentStatus.paidStatuses())) {
             log.warn("Attempted to initiate VNPAY payment for already paid order {}", order.getId());
             throw new PaymentAlreadyPaidException("Đơn hàng này đã được thanh toán.");
         }
@@ -211,7 +207,7 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
 
         // 5. Update state if not already in terminal status (e.g. if user arrives before IPN)
         if (!transaction.isTerminal()) {
-            if (mappedStatus == PaymentStatus.SUCCESS) {
+            if (mappedStatus.isPaid()) {
                 transaction.markVnpaySuccess(transactionNo, responseCode, transactionStatus, bankCode, cardType, payDate);
                 orderService.updateOrderStatusPaid(transaction.getOrderId());
                 log.info("Return callback updated transaction {} to SUCCESS and order {} to PAID",
@@ -304,7 +300,7 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
         PaymentStatus mappedStatus = responseMapper.mapResponseCodeToStatus(responseCode, transactionStatus);
         String humanMessage = responseMapper.getResponseMessage(responseCode);
 
-        if (mappedStatus == PaymentStatus.SUCCESS) {
+        if (mappedStatus.isPaid()) {
             transaction.markVnpaySuccess(transactionNo, responseCode, transactionStatus, bankCode, cardType, payDate);
             orderService.updateOrderStatusPaid(transaction.getOrderId());
             log.info("VNPAY IPN marked transaction {} as SUCCESS and confirmed order {}",

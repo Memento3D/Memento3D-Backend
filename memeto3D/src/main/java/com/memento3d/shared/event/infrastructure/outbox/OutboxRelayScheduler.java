@@ -2,7 +2,10 @@ package com.memento3d.shared.event.infrastructure.outbox;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.memento3d.notification.service.EventNotificationService;
+import com.memento3d.shared.event.domain.model.ProcessedEvent;
 import com.memento3d.shared.event.infrastructure.kafka.KafkaEventPublisher;
+import com.memento3d.shared.event.infrastructure.persistence.repository.ProcessedEventRepository;
 import com.memento3d.shared.event.infrastructure.sse.SseEmitterManager;
 import com.memento3d.shared.event.model.RealTimeEvent;
 import com.memento3d.shared.outbox.domain.model.TransactionalOutbox;
@@ -26,7 +29,11 @@ import java.util.UUID;
 @Slf4j
 public class OutboxRelayScheduler {
 
+    private static final String DIRECT_DELIVERY = "direct-delivery";
+
     private final TransactionalOutboxRepository outboxRepository;
+    private final ProcessedEventRepository processedEventRepository;
+    private final EventNotificationService eventNotificationService;
     private final KafkaEventPublisher kafkaEventPublisher;
     private final SseEmitterManager sseEmitterManager;
     private final ObjectMapper objectMapper;
@@ -79,12 +86,11 @@ public class OutboxRelayScheduler {
                     try {
                         kafkaEventPublisher.publish(topic, event);
                     } catch (Exception kafkaEx) {
-                        log.warn("Kafka broker unavailable for topic={}, falling back to direct SSE dispatch: {}", topic, kafkaEx.getMessage());
-                        sseEmitterManager.dispatch(event);
+                        log.warn("Kafka broker unavailable for topic={}, falling back to direct delivery: {}", topic, kafkaEx.getMessage());
+                        deliverAfterKafkaFailure(event);
                     }
                 } else {
-                    // Fallback directly to SSE when Kafka is disabled
-                    sseEmitterManager.dispatch(event);
+                    deliverDirectly(event);
                 }
 
                 outbox.setStatus("PROCESSED");
@@ -101,6 +107,29 @@ public class OutboxRelayScheduler {
                 outboxRepository.save(outbox);
             }
         }
+    }
+
+    /** Does what the Kafka consumer would have done, for when Kafka is disabled or unreachable. */
+    private void deliverDirectly(RealTimeEvent event) {
+        eventNotificationService.createFor(event);
+        sseEmitterManager.dispatch(event);
+    }
+
+    /**
+     * The event is recorded as processed, because a send that timed out may still reach the broker and be consumed
+     * later (or may have been consumed already).
+     */
+    private void deliverAfterKafkaFailure(RealTimeEvent event) {
+        String eventId = event.getEventId().toString();
+        if (processedEventRepository.existsById(eventId)) {
+            return;
+        }
+        deliverDirectly(event);
+        processedEventRepository.save(ProcessedEvent.builder()
+                .eventId(eventId)
+                .consumerGroup(DIRECT_DELIVERY)
+                .processedAt(Instant.now())
+                .build());
     }
 
     private RealTimeEvent mapToRealTimeEvent(TransactionalOutbox outbox) {

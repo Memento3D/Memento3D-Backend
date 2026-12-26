@@ -171,8 +171,7 @@ public class Order {
 
     public boolean isEligibleForPayment() {
         boolean statusEligible = (this.status == OrderStatus.PENDING || this.status == OrderStatus.PENDING_PAYMENT)
-                && this.paymentStatus != PaymentStatus.PAID
-                && this.paymentStatus != PaymentStatus.SUCCESS;
+                && (this.paymentStatus == null || !this.paymentStatus.isPaid());
 
         if (!statusEligible) return false;
 

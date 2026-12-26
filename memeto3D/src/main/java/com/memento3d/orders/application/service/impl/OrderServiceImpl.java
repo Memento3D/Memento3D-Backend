@@ -561,7 +561,7 @@ public class OrderServiceImpl implements OrderService {
         Order saved = orderRepository.save(order);
         log.info("Manager ID={} updated order ID={} status to {}", managerId, orderId, nextStatus);
 
-        publishOrderStatusChanged(saved, "PENDING");
+        publishOrderStatusChanged(saved, previousStatus, "PENDING");
 
         if (nextStatus == OrderStatus.CONFIRMED) {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(saved.getId()));
@@ -643,7 +643,7 @@ public class OrderServiceImpl implements OrderService {
         Order updated = orderRepository.save(order);
         log.info("Order {} updated successfully", orderId);
 
-        publishOrderStatusChanged(updated, "PENDING");
+        publishOrderStatusChanged(updated, previousStatus, "PENDING");
 
         if (request.getStatus() == OrderStatus.CONFIRMED) {
             applicationEventPublisher.publishEvent(new OrderConfirmedEvent(updated.getId()));
@@ -698,7 +698,7 @@ public class OrderServiceImpl implements OrderService {
         Order saved = orderRepository.save(order);
         log.info("Order {} cancelled by user {} (role: {})", orderId, userId, userRole);
 
-        publishOrderStatusChanged(saved, "CANCELLED");
+        publishOrderStatusChanged(saved, previousStatus, "CANCELLED");
         onOrderCancelled(saved, userId, previousStatus);
     }
 
@@ -725,7 +725,7 @@ public class OrderServiceImpl implements OrderService {
         Order saved = orderRepository.save(order);
         log.info("Order {} cancelled automatically: still unpaid after its payment window (created {})",
                 saved.getOrderCode(), saved.getCreatedAt());
-        publishOrderStatusChanged(saved, "CANCELLED");
+        publishOrderStatusChanged(saved, previousStatus, "CANCELLED");
         onOrderCancelled(saved, null, previousStatus);
         return true;
     }
@@ -793,11 +793,12 @@ public class OrderServiceImpl implements OrderService {
     }
 
     /**
-     * Publishes the ORDER_STATUS_CHANGED outbox event. {@code fallbackPaymentStatus} is reported when the order has
+     * Publishes the ORDER_STATUS_CHANGED outbox event. It is also published when only delivery details changed, so
+     * {@code oldStatus} lets consumers tell the two apart. {@code fallbackPaymentStatus} is reported when the order has
      * no payment status yet. An order without a user is a data error and fails loudly instead of being attributed
      * to a made-up user id.
      */
-    private void publishOrderStatusChanged(Order order, String fallbackPaymentStatus) {
+    private void publishOrderStatusChanged(Order order, OrderStatus previousStatus, String fallbackPaymentStatus) {
         if (order.getUserId() == null) {
             throw new IllegalStateException(
                     "Cannot publish ORDER_STATUS_CHANGED for order " + order.getId() + ": order has no user");
@@ -809,6 +810,7 @@ public class OrderServiceImpl implements OrderService {
                 java.util.Map.of(
                         "orderId", order.getId(),
                         "userId", order.getUserId(),
+                        "oldStatus", previousStatus.name(),
                         "status", order.getStatus().name(),
                         "paymentStatus", order.getPaymentStatus() != null ? order.getPaymentStatus().name() : fallbackPaymentStatus
                 )
@@ -861,7 +863,7 @@ public class OrderServiceImpl implements OrderService {
         }
 
         // Business rule: Do not modify quotes on already paid orders
-        if ((order.getPaymentStatus() == PaymentStatus.PAID || order.getPaymentStatus() == PaymentStatus.SUCCESS)
+        if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()
                 && finalPrice != null
                 && finalPrice.compareTo(order.getTotalPrice()) != 0) {
             throw new com.memento3d.shared.exception.BusinessException(
@@ -931,6 +933,7 @@ public class OrderServiceImpl implements OrderService {
         );
 
         if (saved.getStatus() == OrderStatus.CANCELLED) {
+            publishOrderStatusChanged(saved, statusBeforeReview, "CANCELLED");
             onOrderCancelled(saved, managerId, statusBeforeReview);
         }
 
@@ -1010,7 +1013,7 @@ public class OrderServiceImpl implements OrderService {
     private void requireCustomProductionTransition(Order order,OrderStatus next) {
         if(printDesignService.isCustom(order.getId())&&List.of(OrderStatus.CONFIRMED,OrderStatus.PROCESSING,OrderStatus.PRINTING,OrderStatus.READY).contains(next)) {
             printDesignService.requireReviewed(order.getId());
-            if(!FeasibilityStatus.ACCEPTED.matches(order.getFeasibilityStatus()) || !(order.getPaymentStatus()==PaymentStatus.PAID||order.getPaymentStatus()==PaymentStatus.SUCCESS))
+            if(!FeasibilityStatus.ACCEPTED.matches(order.getFeasibilityStatus()) || order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid())
                 throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_ORDER_NOT_PAID","Accept and pay the workshop quote before production");
         }
     }

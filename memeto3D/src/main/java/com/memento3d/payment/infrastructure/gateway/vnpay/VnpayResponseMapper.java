@@ -32,10 +32,10 @@ public class VnpayResponseMapper {
             return PaymentStatus.FAILED;
         }
 
-        // Both responseCode and transactionStatus must be "00" for SUCCESS
+        // Both responseCode and transactionStatus must be "00" for a paid result
         if ("00".equals(responseCode)) {
             if (transactionStatus == null || "00".equals(transactionStatus)) {
-                return PaymentStatus.SUCCESS;
+                return PaymentStatus.PAID;
             } else if ("01".equals(transactionStatus)) {
                 return PaymentStatus.PROCESSING;
             } else {

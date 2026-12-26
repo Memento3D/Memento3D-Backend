@@ -65,7 +65,7 @@ public class ResinProductionServiceImpl implements ResinProductionService {
         if(custom) {
             entityManager.lock(order,jakarta.persistence.LockModeType.PESSIMISTIC_WRITE);
             if(order.getStatus()!=OrderStatus.PROCESSING || !"ACCEPTED".equals(order.getFeasibilityStatus())
-                || !(order.getPaymentStatus()==com.memento3d.payment.domain.model.PaymentStatus.PAID || order.getPaymentStatus()==com.memento3d.payment.domain.model.PaymentStatus.SUCCESS))
+                || order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid())
                 throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_ORDER_NOT_PRINTABLE","Accept and pay the quote before preparing production");
         }
         if (order.getStatus() == OrderStatus.PENDING || order.getStatus() == OrderStatus.PENDING_PAYMENT) {

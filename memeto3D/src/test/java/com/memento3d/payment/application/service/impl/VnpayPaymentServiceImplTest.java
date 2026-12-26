@@ -95,8 +95,6 @@ class VnpayPaymentServiceImplTest {
     @DisplayName("Case 1 — Create payment: authenticated customer, valid unpaid order -> payment created, URL returned")
     void testCase1_CreatePaymentSuccess() {
         when(orderService.validateOrderForPayment(orderId, customerId)).thenReturn(unpaidOrder);
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS)).thenReturn(Optional.empty());
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PAID)).thenReturn(Optional.empty());
 
         when(transactionRepository.save(any(PaymentTransaction.class))).thenAnswer(invocation -> {
             PaymentTransaction tx = invocation.getArgument(0);
@@ -191,7 +189,7 @@ class VnpayPaymentServiceImplTest {
 
         assertThat(ipnResponse.getRspCode()).isEqualTo("00");
         assertThat(ipnResponse.getMessage()).isEqualTo("Confirm Success");
-        assertThat(tx.getStatus()).isEqualTo(PaymentStatus.SUCCESS);
+        assertThat(tx.getStatus()).isEqualTo(PaymentStatus.PAID);
         assertThat(tx.getProviderTransactionId()).isEqualTo("14589230");
 
         verify(orderService, times(1)).updateOrderStatusPaid(orderId);
@@ -309,7 +307,7 @@ class VnpayPaymentServiceImplTest {
         VnpayIpnResponse ipnResponse = vnpayPaymentService.processIpn(ipnParams);
 
         assertThat(ipnResponse.getRspCode()).isEqualTo("00");
-        assertThat(pendingTx.getStatus()).isEqualTo(PaymentStatus.SUCCESS);
+        assertThat(pendingTx.getStatus()).isEqualTo(PaymentStatus.PAID);
         verify(orderService, times(1)).updateOrderStatusPaid(orderId);
     }
 
@@ -351,8 +349,6 @@ class VnpayPaymentServiceImplTest {
     @DisplayName("Case 10 — Retry: FAILED payment -> customer retries -> new payment transaction created, old preserved")
     void testCase10_RetryPaymentCreatesNewTransaction() {
         when(orderService.validateOrderForPayment(orderId, customerId)).thenReturn(unpaidOrder);
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.SUCCESS)).thenReturn(Optional.empty());
-        when(transactionRepository.findFirstByOrderIdAndStatus(orderId, PaymentStatus.PAID)).thenReturn(Optional.empty());
 
         when(transactionRepository.save(any(PaymentTransaction.class))).thenAnswer(invocation -> {
             PaymentTransaction tx = invocation.getArgument(0);

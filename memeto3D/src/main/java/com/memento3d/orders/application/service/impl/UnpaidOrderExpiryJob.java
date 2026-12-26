@@ -35,7 +35,6 @@ import java.util.UUID;
 public class UnpaidOrderExpiryJob {
 
     private static final EnumSet<OrderStatus> WAITING_FOR_PAYMENT = EnumSet.of(OrderStatus.PENDING, OrderStatus.PENDING_PAYMENT);
-    private static final EnumSet<PaymentStatus> PAID = EnumSet.of(PaymentStatus.PAID, PaymentStatus.SUCCESS);
 
     private final OrderRepository orderRepository;
     private final OrderService orderService;
@@ -72,7 +71,7 @@ public class UnpaidOrderExpiryJob {
         Instant graceCutoff = now.minus(paymentAttemptGrace);
 
         List<UUID> candidates = orderRepository.findUnpaidOrderIdsCreatedBefore(
-                WAITING_FOR_PAYMENT, PAID, createdBefore, PageRequest.of(0, batchSize));
+                WAITING_FOR_PAYMENT, PaymentStatus.paidStatuses(), createdBefore, PageRequest.of(0, batchSize));
         int cancelled = 0;
         for (UUID orderId : candidates) {
             try {

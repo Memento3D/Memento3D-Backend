@@ -585,8 +585,7 @@ public class ReconstructionJobServiceImpl
         }
 
         // Verify order is paid
-        if (order.getPaymentStatus() != com.memento3d.payment.domain.model.PaymentStatus.PAID
-                && order.getPaymentStatus() != com.memento3d.payment.domain.model.PaymentStatus.SUCCESS) {
+        if (order.getPaymentStatus() == null || !order.getPaymentStatus().isPaid()) {
             throw new com.memento3d.shared.exception.BusinessException(
                     org.springframework.http.HttpStatus.BAD_REQUEST,
                     "PAYMENT_REQUIRED",
