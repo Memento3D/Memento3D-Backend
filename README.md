@@ -39,8 +39,8 @@ Yêu cầu: JDK 17+, Docker. Không cần cài Maven.
 
 ```powershell
 cd memeto3D
+Copy-Item .env.example .env         # đặt POSTGRES_PASSWORD và JWT_SECRET trước, rồi sửa theo hướng dẫn bên dưới
 docker compose up -d postgres redis
-Copy-Item ..\.env.example .env      # rồi sửa theo hướng dẫn bên dưới
 .\mvnw.cmd spring-boot:run          # macOS/Linux: ./mvnw spring-boot:run
 ```
 
@@ -60,6 +60,8 @@ APP_FRONTEND_URL=http://localhost:5173
 - Chưa cấu hình `MAIL_HOST` thì link xác thực email và đặt lại mật khẩu được in ra log.
 - `SEED_DEMO_DATA=true` tạo dữ liệu và tài khoản demo cho từng vai trò (xem `shared/config/InventoryDataSeeder.java`). Chỉ dùng với database local.
 - Không có GPU: bật `AI_MOCK_ENABLED=true` và `AI_MOCK_OUTPUT_ID=<id một model_outputs có sẵn>` để giả lập dựng 3D.
+
+- Muốn chạy cả backend trong Docker: `docker compose up -d --build`. Backend khi đó dùng Postgres và Redis trong compose, không dùng `DB_*`.
 
 Hướng dẫn đầy đủ (web, app, AI, lỗi thường gặp): tài liệu `06-cai-dat-moi-truong-dev.md`. Danh sách biến: `07-bien-moi-truong.md`.
 

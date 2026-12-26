@@ -25,6 +25,8 @@ services:
     restart: unless-stopped
     ports:
       - "6379:6379"
+    volumes:
+      - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -36,22 +38,47 @@ services:
     container_name: memeto3d-backend
     restart: unless-stopped
     depends_on:
-#      postgres:
-#        condition: service_healthy
+      postgres:
+        condition: service_healthy
       redis:
         condition: service_healthy
     environment:
-      DB_HOST: ${DB_HOST}
-      DB_PORT: ${DB_PORT}
-#      DB_NAME: ${POSTGRES_DB}
-      DB_NAME: ${DB_NAME}
-#      DB_USERNAME: ${POSTGRES_USER}
-      DB_USERNAME: ${DB_USERNAME}
-#      DB_PASSWORD: ${POSTGRES_PASSWORD}
-      DB_PASSWORD: ${DB_PASSWORD}
-      REDIS_HOST: ${REDIS_HOST:-redis}
-      REDIS_PORT: ${REDIS_PORT:-6379}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # Database: container postgres ở trên. DB_* trong .env chỉ dành cho backend chạy ngoài Docker.
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}?sslmode=disable
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+
+      # Container redis ở trên, không có mật khẩu. "localhost" trong .env không dùng được từ trong container.
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ""
+
+      # Compose này không có Kafka. Khi tắt, backend tự gửi sự kiện và thông báo trực tiếp.
+      KAFKA_ENABLED: ${KAFKA_ENABLED:-false}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+
+      # Chỉ đặt true khi backend đứng sau Caddy và cổng 8080 không mở ra ngoài. Compose này mở 8080,
+      # nên để true thì ai cũng giả được IP qua X-Forwarded-For.
+      TRUST_FORWARDED_HEADERS: ${TRUST_FORWARDED_HEADERS:-false}
+      # true tạo tài khoản demo mật khẩu 123456: chỉ dùng với database local.
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+
+      APP_FRONTEND_URL: ${PUBLIC_WEB_URL:-http://localhost:5173}
+      FRONTEND_BASE_URL: ${PUBLIC_WEB_URL:-http://localhost:5173}
+
+      # Để trống MAIL_HOST thì không gửi mail, link xác thực được in ra log.
+      MAIL_HOST: ${MAIL_HOST:-}
+      MAIL_PORT: ${MAIL_PORT:-587}
+      MAIL_USERNAME: ${MAIL_USERNAME:-}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:-no-reply@memento3d.local}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-Memento3D}
+
+      # Phải có giá trị giả khi trống: Spring không khởi động được với client id rỗng.
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-google-client-id-placeholder}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-google-client-secret-placeholder}
+      OAUTH2_REDIRECT_URI: ${OAUTH2_REDIRECT_URI:-http://localhost:5173/oauth2/redirect}
+
       JWT_SECRET: ${JWT_SECRET}
       JWT_EXPIRATION: ${JWT_EXPIRATION}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS}
@@ -82,6 +109,8 @@ services:
       VNPAY_IPN_URL: ${VNPAY_IPN_URL:-http://localhost:8080/api/v1/payments/vnpay/ipn}
     ports:
       - "8080:8080"
+    volumes:
+      - backend_uploads:/app/uploads
     healthcheck:
       test: ["CMD-SHELL", "nc -z localhost 8080 || exit 1"]
       interval: 10s
@@ -92,3 +121,4 @@ services:
 volumes:
   postgres_data:
   redis_data:
+  backend_uploads:
