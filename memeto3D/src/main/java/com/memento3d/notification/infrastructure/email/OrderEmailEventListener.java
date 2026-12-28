@@ -5,6 +5,7 @@ import com.memento3d.orders.domain.event.OrderCompletedEvent;
 import com.memento3d.notification.service.OrderEmailService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
@@ -27,6 +28,8 @@ public class OrderEmailEventListener {
         log.info("OrderConfirmedEvent received AFTER_COMMIT for orderId={}", event.orderId());
         try {
             orderEmailService.processOrderConfirmed(event.orderId());
+        } catch (DataIntegrityViolationException ex) {
+            log.info("ORDER_CONFIRMED email for orderId={} is already being sent. Skipping duplicate.", event.orderId());
         } catch (Exception ex) {
             log.error("Error processing OrderConfirmedEvent for orderId={}: {}", event.orderId(), ex.getMessage(), ex);
         }
@@ -38,6 +41,8 @@ public class OrderEmailEventListener {
         log.info("OrderCompletedEvent received AFTER_COMMIT for orderId={}", event.orderId());
         try {
             orderEmailService.processOrderCompleted(event.orderId());
+        } catch (DataIntegrityViolationException ex) {
+            log.info("ORDER_COMPLETED email for orderId={} is already being sent. Skipping duplicate.", event.orderId());
         } catch (Exception ex) {
             log.error("Error processing OrderCompletedEvent for orderId={}: {}", event.orderId(), ex.getMessage(), ex);
         }

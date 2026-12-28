@@ -136,6 +136,7 @@ public class OrderServiceImpl implements OrderService {
                     RefundSettlementService.ACTION_REFUND_DUPLICATE_PAYMENT);
             return;
         }
+        OrderStatus statusBeforePayment = order.getStatus();
         order.markAsPaid();
         orderRepository.save(order);
         log.info("Order {} payment confirmed, status updated to {}", orderId, order.getStatus());
@@ -197,8 +198,7 @@ public class OrderServiceImpl implements OrderService {
                 )
         );
 
-        // Publish Order Confirmed Event for Email Notification
-        applicationEventPublisher.publishEvent(new OrderConfirmedEvent(order.getId()));
+        publishIfJustConfirmed(order, statusBeforePayment);
     }
 
     @Override
@@ -557,15 +557,14 @@ public class OrderServiceImpl implements OrderService {
         requirePaidBeforeConfirmation(order, nextStatus);
 
         OrderStatus previousStatus = order.getStatus();
-        order.setStatus(nextStatus);
+        order.moveTo(nextStatus);
         Order saved = orderRepository.save(order);
         log.info("Manager ID={} updated order ID={} status to {}", managerId, orderId, nextStatus);
 
         publishOrderStatusChanged(saved, previousStatus, "PENDING");
 
-        if (nextStatus == OrderStatus.CONFIRMED) {
-            applicationEventPublisher.publishEvent(new OrderConfirmedEvent(saved.getId()));
-        } else if (nextStatus == OrderStatus.DELIVERED || nextStatus == OrderStatus.COMPLETED) {
+        publishIfJustConfirmed(saved, previousStatus);
+        if (nextStatus == OrderStatus.DELIVERED || nextStatus == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(saved.getId()));
         }
 
@@ -637,7 +636,7 @@ public class OrderServiceImpl implements OrderService {
             }
             requireCustomProductionTransition(order,request.getStatus());
             requirePaidBeforeConfirmation(order, request.getStatus());
-            order.setStatus(request.getStatus());
+            order.moveTo(request.getStatus());
         }
 
         Order updated = orderRepository.save(order);
@@ -645,9 +644,8 @@ public class OrderServiceImpl implements OrderService {
 
         publishOrderStatusChanged(updated, previousStatus, "PENDING");
 
-        if (request.getStatus() == OrderStatus.CONFIRMED) {
-            applicationEventPublisher.publishEvent(new OrderConfirmedEvent(updated.getId()));
-        } else if (request.getStatus() == OrderStatus.DELIVERED || request.getStatus() == OrderStatus.COMPLETED) {
+        publishIfJustConfirmed(updated, previousStatus);
+        if (request.getStatus() == OrderStatus.DELIVERED || request.getStatus() == OrderStatus.COMPLETED) {
             applicationEventPublisher.publishEvent(new OrderCompletedEvent(updated.getId()));
         }
 
@@ -714,6 +712,10 @@ public class OrderServiceImpl implements OrderService {
         if (!order.isEligibleForPayment()) {
             return false;
         }
+        // Re-checked under the lock: the customer may have switched to cash on delivery since the job picked this order.
+        if (order.getPaymentMethod() == PaymentMethod.CASH) {
+            return false;
+        }
         boolean paymentInFlight = paymentTransactionRepository.findByOrderIdAndStatus(orderId, PaymentStatus.PENDING).stream()
                 .anyMatch(tx -> tx.getCreatedAt() != null && tx.getCreatedAt().isAfter(attemptGraceCutoff));
         if (paymentInFlight) {
@@ -746,6 +748,16 @@ public class OrderServiceImpl implements OrderService {
                     RefundSettlementService.ACTION_REFUND_FULL);
         }
         applicationEventPublisher.publishEvent(new OrderCancelledEvent(order.getId(), actorId));
+    }
+
+    /**
+     * Announces a confirmed order (confirmation email) only when it has just become CONFIRMED. A COD order is confirmed
+     * first and paid on delivery, so its payment must not announce it a second time.
+     */
+    private void publishIfJustConfirmed(Order order, OrderStatus previousStatus) {
+        if (order.getStatus() == OrderStatus.CONFIRMED && previousStatus != OrderStatus.CONFIRMED) {
+            applicationEventPublisher.publishEvent(new OrderConfirmedEvent(order.getId()));
+        }
     }
 
     private static boolean hasText(String value) {

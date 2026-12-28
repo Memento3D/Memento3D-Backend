@@ -145,6 +145,12 @@ public class OrderResponse {
     @Schema(description = "List of items in the order")
     private List<OrderItemResponse> items = new ArrayList<>();
 
+    @Schema(description = "Timestamp when the order was paid, null while unpaid")
+    private Instant paidAt;
+
+    @Schema(description = "Timestamp when the customer received the order, null until then")
+    private Instant deliveredAt;
+
     @Schema(description = "Timestamp when order was placed")
     private Instant createdAt;
 
@@ -248,6 +254,8 @@ public class OrderResponse {
                 .customerAcceptedAt(order.getCustomerAcceptedAt())
                 .reviewedAt(order.getReviewedAt())
                 .items(itemResponses)
+                .paidAt(order.getPaidAt())
+                .deliveredAt(order.getDeliveredAt())
                 .createdAt(order.getCreatedAt())
                 .updatedAt(order.getUpdatedAt())
                 .build();

@@ -137,6 +137,9 @@ public class VnpayPaymentServiceImpl implements VnpayPaymentService {
                 .build();
 
         transaction = transactionRepository.save(transaction);
+        // Same as PaymentServiceImpl.createPayment: an order switched away from cash on delivery is no longer COD, so
+        // it expires like any other unpaid online order.
+        order.setPaymentMethod(PaymentMethod.VNPAY);
         publishPaymentStatusEvent(transaction);
 
         log.info("Created VNPAY payment transaction ID: {} for order ID: {}, txnRef: {}",

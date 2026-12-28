@@ -27,12 +27,15 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
 
     /**
      * Ids of the oldest orders in the given statuses that were created before {@code cutoff} and are not paid
-     * (payment status null or not in {@code paidStatuses}). The caller re-checks every order under a row lock.
+     * (payment status null or not in {@code paidStatuses}). Orders paid with {@code cash} (cash on delivery) are left
+     * out: they stay unpaid until the courier collects the money. The caller re-checks every order under a row lock.
      */
     @Query("SELECT o.id FROM Order o WHERE o.status IN :statuses AND o.createdAt < :cutoff "
-            + "AND (o.paymentStatus IS NULL OR o.paymentStatus NOT IN :paidStatuses) ORDER BY o.createdAt ASC")
+            + "AND (o.paymentStatus IS NULL OR o.paymentStatus NOT IN :paidStatuses) "
+            + "AND (o.paymentMethod IS NULL OR o.paymentMethod <> :cash) ORDER BY o.createdAt ASC")
     List<UUID> findUnpaidOrderIdsCreatedBefore(@Param("statuses") java.util.Collection<OrderStatus> statuses,
                                                @Param("paidStatuses") java.util.Collection<com.memento3d.payment.domain.model.PaymentStatus> paidStatuses,
+                                               @Param("cash") com.memento3d.payment.domain.model.PaymentMethod cash,
                                                @Param("cutoff") java.time.Instant cutoff,
                                                Pageable pageable);
 

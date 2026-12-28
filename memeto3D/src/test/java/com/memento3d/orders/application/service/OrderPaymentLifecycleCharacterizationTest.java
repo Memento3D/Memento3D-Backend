@@ -297,6 +297,50 @@ class OrderPaymentLifecycleCharacterizationTest {
     }
 
     @Test
+    @DisplayName("a cash-on-delivery order is never cancelled for being unpaid, however old it is")
+    void cashOnDeliveryOrderDoesNotExpire() {
+        Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofDays(5)));
+        order.setPaymentMethod(com.memento3d.payment.domain.model.PaymentMethod.CASH);
+        when(orderRepository.findByIdForUpdate(order.getId())).thenReturn(Optional.of(order));
+
+        assertEquals(false, orderService.cancelIfPaymentWindowExpired(order.getId(), CREATED_BEFORE, GRACE_CUTOFF));
+        assertEquals(OrderStatus.PENDING, order.getStatus());
+        verify(orderRepository, never()).save(any(Order.class));
+    }
+
+    @Test
+    @DisplayName("COD: confirmed first and paid on delivery, the order is announced as confirmed only once")
+    void cashOnDeliveryOrderIsAnnouncedOnce() {
+        Order order = order(OrderStatus.PENDING, PaymentStatus.PENDING);
+        order.setPaymentMethod(com.memento3d.payment.domain.model.PaymentMethod.CASH);
+        found(order);
+        var cash = pendingTx(order);
+        cash.setPaymentMethod(com.memento3d.payment.domain.model.PaymentMethod.CASH);
+        when(paymentTransactionRepository.findByOrderIdAndStatus(order.getId(), PaymentStatus.PENDING)).thenReturn(java.util.List.of(cash));
+
+        orderService.updateOrderStatus(order.getId(), OrderStatus.CONFIRMED, UUID.randomUUID(), Role.ROLE_MANAGER);
+        org.junit.jupiter.api.Assertions.assertNull(order.getPaidAt());
+        orderService.updateOrderStatusPaid(order.getId());
+
+        org.junit.jupiter.api.Assertions.assertNotNull(order.getPaidAt());
+        verify(applicationEventPublisher, org.mockito.Mockito.times(1))
+                .publishEvent(any(com.memento3d.orders.domain.event.OrderConfirmedEvent.class));
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = OrderStatus.class, names = {"DELIVERED", "COMPLETED"})
+    @DisplayName("the delivery time is recorded when the customer receives the order, and returned by the API")
+    void deliveryTimeIsRecorded(OrderStatus received) {
+        Order order = order(OrderStatus.READY, PaymentStatus.PAID);
+        found(order);
+
+        var response = orderService.updateOrderStatus(order.getId(), received, UUID.randomUUID(), Role.ROLE_MANAGER);
+
+        org.junit.jupiter.api.Assertions.assertNotNull(order.getDeliveredAt());
+        assertEquals(order.getDeliveredAt(), response.getDeliveredAt());
+    }
+
+    @Test
     @DisplayName("an order still inside its payment window is left alone")
     void recentOrderIsNotCancelled() {
         Order order = unpaidOrderCreatedAt(NOW.minus(java.time.Duration.ofHours(2)));

@@ -172,6 +172,8 @@ class OrderEmailNotificationTest {
 
         when(emailNotificationRepository.save(any(OrderEmailNotification.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
+        when(emailNotificationRepository.saveAndFlush(any(OrderEmailNotification.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
 
         // Trigger Event 1
         orderEmailEventListener.onOrderConfirmed(new OrderConfirmedEvent(orderId));
@@ -207,6 +209,8 @@ class OrderEmailNotificationTest {
 
         when(emailNotificationRepository.save(any(OrderEmailNotification.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
+        when(emailNotificationRepository.saveAndFlush(any(OrderEmailNotification.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
 
         // Trigger Event 2
         orderEmailEventListener.onOrderCompleted(new OrderCompletedEvent(orderId));
@@ -237,6 +241,36 @@ class OrderEmailNotificationTest {
     }
 
     @Test
+    @DisplayName("An email of the same type that is still being sent is not sent a second time")
+    void pendingEmailIsNotSentAgain() {
+        OrderEmailNotification sending = OrderEmailNotification.builder().id(UUID.randomUUID()).orderId(orderId)
+                .emailType("ORDER_CONFIRMED").recipientEmail("customer@example.com").orderCode("M3D-20261025-0001")
+                .status("PENDING").build();
+        when(orderRepository.findWithItemsById(orderId)).thenReturn(Optional.of(sampleOrder));
+        when(userRepository.findById(customerId)).thenReturn(Optional.of(customer));
+        when(emailNotificationRepository.findByOrderIdAndEmailType(orderId, "ORDER_CONFIRMED"))
+                .thenReturn(Optional.of(sending));
+
+        orderEmailService.processOrderConfirmed(orderId);
+
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+        verify(emailNotificationRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("Two runs at the same moment: the one that loses the unique key never reaches the mail server")
+    void losingTheUniqueKeyStopsBeforeSending() {
+        when(orderRepository.findWithItemsById(orderId)).thenReturn(Optional.of(sampleOrder));
+        when(userRepository.findById(customerId)).thenReturn(Optional.of(customer));
+        when(emailNotificationRepository.saveAndFlush(any(OrderEmailNotification.class)))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("uk_order_email_type"));
+
+        assertDoesNotThrow(() -> orderEmailEventListener.onOrderConfirmed(new OrderConfirmedEvent(orderId)));
+
+        verify(javaMailSender, never()).send(any(MimeMessage.class));
+    }
+
+    @Test
     @DisplayName("Test 5: SMTP failure marks status FAILED and does NOT throw or rollback order")
     void testSmtpFailure_NonBlockingAndRecordsError() {
         when(emailNotificationRepository.existsByOrderIdAndEmailTypeAndStatus(orderId, "ORDER_CONFIRMED", "SENT"))
@@ -253,6 +287,8 @@ class OrderEmailNotificationTest {
                 .when(javaMailSender).send(any(MimeMessage.class));
 
         when(emailNotificationRepository.save(any(OrderEmailNotification.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+        when(emailNotificationRepository.saveAndFlush(any(OrderEmailNotification.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
         assertDoesNotThrow(() -> orderEmailService.processOrderConfirmed(orderId));
@@ -294,6 +330,8 @@ class OrderEmailNotificationTest {
         when(javaMailSender.createMimeMessage()).thenReturn(mimeMessage);
         when(emailNotificationRepository.save(any(OrderEmailNotification.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
+        when(emailNotificationRepository.saveAndFlush(any(OrderEmailNotification.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
 
         orderEmailService.retryFailedEmails();
 
@@ -313,6 +351,8 @@ class OrderEmailNotificationTest {
         MimeMessage mimeMessage = new MimeMessage((Session) null);
         when(javaMailSender.createMimeMessage()).thenReturn(mimeMessage);
         when(emailNotificationRepository.save(any(OrderEmailNotification.class)))
+                .thenAnswer(inv -> inv.getArgument(0));
+        when(emailNotificationRepository.saveAndFlush(any(OrderEmailNotification.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
 
         orderEmailService.processOrderConfirmed(orderId);

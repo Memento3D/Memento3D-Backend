@@ -146,6 +146,14 @@ public class Order {
     @Column(name = "customer_accepted_at")
     private Instant customerAcceptedAt;
 
+    /** When the order was first marked as paid; kept after a refund. */
+    @Column(name = "paid_at")
+    private Instant paidAt;
+
+    /** When the customer received the order: delivered by a courier, or completed after a pick-up. */
+    @Column(name = "delivered_at")
+    private Instant deliveredAt;
+
     @org.hibernate.annotations.BatchSize(size = 50)
     @OneToMany(mappedBy = "order", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @Builder.Default
@@ -186,8 +194,19 @@ public class Order {
 
     public void markAsPaid() {
         this.paymentStatus = PaymentStatus.PAID;
+        if (this.paidAt == null) {
+            this.paidAt = Instant.now();
+        }
         if (this.status == OrderStatus.PENDING || this.status == OrderStatus.PENDING_PAYMENT) {
             this.status = OrderStatus.CONFIRMED;
+        }
+    }
+
+    /** Moves the order to a status already checked with {@link #canTransitionTo} and records the delivery time. */
+    public void moveTo(OrderStatus nextStatus) {
+        this.status = nextStatus;
+        if ((nextStatus == OrderStatus.DELIVERED || nextStatus == OrderStatus.COMPLETED) && this.deliveredAt == null) {
+            this.deliveredAt = Instant.now();
         }
     }
 

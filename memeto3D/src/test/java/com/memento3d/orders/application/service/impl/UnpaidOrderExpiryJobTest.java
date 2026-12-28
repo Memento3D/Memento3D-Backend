@@ -2,6 +2,7 @@ package com.memento3d.orders.application.service.impl;
 
 import com.memento3d.orders.application.service.OrderService;
 import com.memento3d.orders.infrastructure.persistence.repository.OrderRepository;
+import com.memento3d.payment.domain.model.PaymentMethod;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -42,7 +43,7 @@ class UnpaidOrderExpiryJobTest {
         UUID second = UUID.randomUUID();
         Instant createdBefore = NOW.minus(Duration.ofHours(24));
         Instant graceCutoff = NOW.minus(Duration.ofMinutes(60));
-        when(orderRepository.findUnpaidOrderIdsCreatedBefore(any(), any(), eq(createdBefore), eq(PageRequest.of(0, 50))))
+        when(orderRepository.findUnpaidOrderIdsCreatedBefore(any(), any(), eq(PaymentMethod.CASH), eq(createdBefore), eq(PageRequest.of(0, 50))))
                 .thenReturn(List.of(first, second));
 
         job(24, 60).sweep();
@@ -55,11 +56,11 @@ class UnpaidOrderExpiryJobTest {
     @DisplayName("the timeout is configurable: a 48h window uses a 48h cutoff")
     void timeoutIsConfigurable() {
         Instant createdBefore = NOW.minus(Duration.ofHours(48));
-        when(orderRepository.findUnpaidOrderIdsCreatedBefore(any(), any(), eq(createdBefore), any())).thenReturn(List.of());
+        when(orderRepository.findUnpaidOrderIdsCreatedBefore(any(), any(), eq(PaymentMethod.CASH), eq(createdBefore), any())).thenReturn(List.of());
 
         job(48, 60).sweep();
 
-        verify(orderRepository).findUnpaidOrderIdsCreatedBefore(any(), any(), eq(createdBefore), any());
+        verify(orderRepository).findUnpaidOrderIdsCreatedBefore(any(), any(), eq(PaymentMethod.CASH), eq(createdBefore), any());
         verify(orderService, never()).cancelIfPaymentWindowExpired(any(), any(), any());
     }
 
@@ -68,7 +69,7 @@ class UnpaidOrderExpiryJobTest {
     void failureOfOneOrderDoesNotStopTheSweep() {
         UUID bad = UUID.randomUUID();
         UUID good = UUID.randomUUID();
-        when(orderRepository.findUnpaidOrderIdsCreatedBefore(any(), any(), any(), any())).thenReturn(List.of(bad, good));
+        when(orderRepository.findUnpaidOrderIdsCreatedBefore(any(), any(), any(), any(), any())).thenReturn(List.of(bad, good));
         when(orderService.cancelIfPaymentWindowExpired(eq(bad), any(), any())).thenThrow(new IllegalStateException("boom"));
 
         job(24, 60).sweep();

@@ -117,13 +117,18 @@ public class OrderEmailServiceImpl implements OrderEmailService {
                         .retryCount(0)
                         .build());
 
-        if ("SENT".equals(notification.getStatus())) {
+        // A stored PENDING row means another run is already sending this email; only FAILED ones are tried again.
+        if (notification.getId() != null && !"FAILED".equals(notification.getStatus())) {
+            log.info("Order email [type={}] for orderId={} is already {}. Skipping duplicate.",
+                    emailType, orderId, notification.getStatus());
             return;
         }
 
         notification.setRecipientEmail(recipientEmail);
         notification.setRecipientName(customerName);
-        notification = emailNotificationRepository.save(notification);
+        // Flushed before sending: of two runs at the same moment, the unique key (order_id, email_type) lets one through
+        // and stops the other before it reaches the mail server.
+        notification = emailNotificationRepository.saveAndFlush(notification);
 
         // 5. Subject & View Context
         String subject = TYPE_CONFIRMED.equals(emailType)

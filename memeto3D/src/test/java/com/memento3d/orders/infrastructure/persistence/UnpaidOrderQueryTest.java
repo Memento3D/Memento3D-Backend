@@ -3,6 +3,7 @@ package com.memento3d.orders.infrastructure.persistence;
 import com.memento3d.orders.domain.model.Order;
 import com.memento3d.orders.domain.model.OrderStatus;
 import com.memento3d.orders.infrastructure.persistence.repository.OrderRepository;
+import com.memento3d.payment.domain.model.PaymentMethod;
 import com.memento3d.payment.domain.model.PaymentStatus;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
@@ -43,10 +44,14 @@ class UnpaidOrderQueryTest {
     }
 
     private UUID save(OrderStatus status, PaymentStatus paymentStatus) {
+        return save(status, paymentStatus, null);
+    }
+
+    private UUID save(OrderStatus status, PaymentStatus paymentStatus, PaymentMethod method) {
         UUID id = orderRepository.saveAndFlush(Order.builder()
                 .orderCode("ORD-Q-" + UUID.randomUUID().toString().substring(0, 8)).userId(UUID.randomUUID())
                 .totalPrice(new BigDecimal("1000")).subtotal(new BigDecimal("1000"))
-                .status(status).paymentStatus(paymentStatus).build()).getId();
+                .status(status).paymentStatus(paymentStatus).paymentMethod(method).build()).getId();
         created.add(id);
         return id;
     }
@@ -64,12 +69,26 @@ class UnpaidOrderQueryTest {
 
         List<UUID> ids = orderRepository.findUnpaidOrderIdsCreatedBefore(
                 EnumSet.of(OrderStatus.PENDING, OrderStatus.PENDING_PAYMENT),
-                EnumSet.of(PaymentStatus.PAID, PaymentStatus.SUCCESS), futureCutoff, PageRequest.of(0, 100));
+                EnumSet.of(PaymentStatus.PAID, PaymentStatus.SUCCESS), PaymentMethod.CASH, futureCutoff, PageRequest.of(0, 100));
 
         assertTrue(ids.contains(pending));
         assertTrue(ids.contains(pendingPayment));
         assertEquals(List.of(), ids.stream().filter(id -> id.equals(paid) || id.equals(success)
                 || id.equals(cancelled) || id.equals(printing)).toList());
+    }
+
+    @Test
+    @DisplayName("an unpaid cash-on-delivery order is never a candidate; the same order paid online is")
+    void cashOnDeliveryOrdersAreNotCandidates() {
+        UUID cod = save(OrderStatus.PENDING, PaymentStatus.PENDING, PaymentMethod.CASH);
+        UUID online = save(OrderStatus.PENDING, PaymentStatus.PENDING, PaymentMethod.VNPAY);
+
+        List<UUID> ids = orderRepository.findUnpaidOrderIdsCreatedBefore(
+                EnumSet.of(OrderStatus.PENDING), EnumSet.of(PaymentStatus.PAID), PaymentMethod.CASH,
+                Instant.now().plus(1, ChronoUnit.DAYS), PageRequest.of(0, 100));
+
+        assertTrue(ids.contains(online));
+        assertTrue(!ids.contains(cod), "COD orders are paid on delivery, not within 24 hours");
     }
 
     @Test
@@ -80,10 +99,10 @@ class UnpaidOrderQueryTest {
         save(OrderStatus.PENDING, PaymentStatus.PENDING);
 
         List<UUID> tooRecent = orderRepository.findUnpaidOrderIdsCreatedBefore(
-                EnumSet.of(OrderStatus.PENDING), EnumSet.of(PaymentStatus.PAID),
+                EnumSet.of(OrderStatus.PENDING), EnumSet.of(PaymentStatus.PAID), PaymentMethod.CASH,
                 Instant.now().minus(1, ChronoUnit.DAYS), PageRequest.of(0, 100));
         List<UUID> limited = orderRepository.findUnpaidOrderIdsCreatedBefore(
-                EnumSet.of(OrderStatus.PENDING), EnumSet.of(PaymentStatus.PAID),
+                EnumSet.of(OrderStatus.PENDING), EnumSet.of(PaymentStatus.PAID), PaymentMethod.CASH,
                 Instant.now().plus(1, ChronoUnit.DAYS), PageRequest.of(0, 2));
 
         assertTrue(tooRecent.stream().noneMatch(created::contains), "orders created just now are inside the window");
