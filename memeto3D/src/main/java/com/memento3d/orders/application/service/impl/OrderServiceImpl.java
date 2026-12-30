@@ -673,6 +673,10 @@ public class OrderServiceImpl implements OrderService {
             throw new InvalidOrderStatusException("Cannot cancel an order that has already been delivered or completed.");
         }
 
+        if (order.getStatus() == OrderStatus.REFUNDED) {
+            throw new InvalidOrderStatusException("Cannot cancel an order that has already been refunded.");
+        }
+
         if (order.getStatus() == OrderStatus.CANCELLED) {
             log.info("Order {} is already cancelled; ignoring repeated cancel request", orderId);
             return;
@@ -862,6 +866,7 @@ public class OrderServiceImpl implements OrderService {
         }
 
         Order order = getOrderById(orderId);
+        requireReviewable(order);
 
         OrderStatus statusBeforeReview = order.getStatus();
         String decision = request.getEffectiveDecision() != null ? request.getEffectiveDecision().trim().toUpperCase() : FeasibilityStatus.FEASIBLE.name();
@@ -874,14 +879,9 @@ public class OrderServiceImpl implements OrderService {
             if(finalPrice==null || finalPrice.signum()<=0)throw com.memento3d.customization.application.service.PrintDesignService.conflict("CUSTOM_PRICE_REQUIRED","Provide a positive workshop quote");
         }
 
-        // Business rule: Do not modify quotes on already paid orders
-        if (order.getPaymentStatus() != null && order.getPaymentStatus().isPaid()
-                && finalPrice != null
-                && finalPrice.compareTo(order.getTotalPrice()) != 0) {
-            throw new com.memento3d.shared.exception.BusinessException(
-                    org.springframework.http.HttpStatus.BAD_REQUEST,
-                    "PAID_ORDER_PRICE_IMMUTABLE",
-                    "Không thể chỉnh sửa báo giá của đơn hàng đã hoàn tất thanh toán");
+        boolean madeToOrder = order.getScanId() != null || printDesignService.isCustom(orderId);
+        if (!madeToOrder) {
+            requireListedPriceKept(order, finalPrice);
         }
 
         order.setReviewedBy(managerId);
@@ -898,7 +898,7 @@ public class OrderServiceImpl implements OrderService {
 
         if (FeasibilityStatus.FEASIBLE.matches(decision)) {
             order.setFeasibilityStatus(FeasibilityStatus.FEASIBLE.name());
-            if (finalPrice != null && finalPrice.compareTo(BigDecimal.ZERO) > 0) {
+            if (madeToOrder && finalPrice != null && finalPrice.compareTo(BigDecimal.ZERO) > 0) {
                 BigDecimal discount = order.getDiscountAmount() != null ? order.getDiscountAmount() : BigDecimal.ZERO;
                 BigDecimal shipping = order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO;
                 BigDecimal previousTotal = order.getTotalPrice();
@@ -922,7 +922,7 @@ public class OrderServiceImpl implements OrderService {
             log.info("Order ID={} marked as REVISION_REQUESTED by manager ID={}", orderId, managerId);
         } else if (FeasibilityStatus.REJECTED.matches(decision)) {
             order.setFeasibilityStatus(FeasibilityStatus.REJECTED.name());
-            order.setStatus(OrderStatus.CANCELLED);
+            order.cancel();
             log.info("Order ID={} marked as REJECTED (CANCELLED) by manager ID={}", orderId, managerId);
         } else {
             throw new IllegalArgumentException("Quyết định kiểm tra không hợp lệ: " + decision);
@@ -985,6 +985,36 @@ public class OrderServiceImpl implements OrderService {
         );
 
         return OrderResponse.fromEntity(saved, false);
+    }
+
+    /**
+     * The workshop may only review an order that is still being quoted: not confirmed, not paid, and not accepted by the
+     * customer. Afterwards the order can only be cancelled through the normal status change.
+     */
+    private void requireReviewable(Order order) {
+        boolean beforeConfirmation = order.getStatus() == OrderStatus.PENDING || order.getStatus() == OrderStatus.PENDING_PAYMENT;
+        boolean paid = order.getPaymentStatus() != null && order.getPaymentStatus().isPaid();
+        boolean acceptedByCustomer = order.getCustomerAcceptedAt() != null
+                || FeasibilityStatus.ACCEPTED.matchesIgnoreCase(order.getFeasibilityStatus());
+        if (!beforeConfirmation || paid || acceptedByCustomer) {
+            throw new com.memento3d.shared.exception.BusinessException(
+                    org.springframework.http.HttpStatus.CONFLICT,
+                    "ORDER_NOT_REVIEWABLE",
+                    "Đơn này không còn ở bước duyệt báo giá.");
+        }
+    }
+
+    /** A ready-made item was ordered at its listed price, so a review may repeat that price but never change it. */
+    private void requireListedPriceKept(Order order, BigDecimal reviewedPrice) {
+        if (reviewedPrice == null
+                || reviewedPrice.compareTo(order.getTotalPrice()) == 0
+                || (order.getSubtotal() != null && reviewedPrice.compareTo(order.getSubtotal()) == 0)) {
+            return;
+        }
+        throw new com.memento3d.shared.exception.BusinessException(
+                org.springframework.http.HttpStatus.CONFLICT,
+                "ORDER_PRICE_IMMUTABLE",
+                "Khách đã đặt món bán sẵn theo giá niêm yết nên không thể đổi giá đơn này.");
     }
 
     private String generateOrderCode() {

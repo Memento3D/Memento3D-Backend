@@ -30,6 +30,9 @@ import java.util.*;
 @Slf4j
 public class AdminDashboardServiceImpl implements AdminDashboardService {
 
+    /** "Today" and "this month" are Vietnamese days, whatever the time zone of the server. */
+    private static final ZoneId SHOP_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
     private final UserRepository userRepository;
     private final OrderRepository orderRepository;
     private final ProductRepository productRepository;
@@ -57,8 +60,8 @@ public class AdminDashboardServiceImpl implements AdminDashboardService {
     @Transactional(readOnly = true)
     public AdminDashboardSummaryResponse getDashboardSummary() {
         Instant now = Instant.now();
-        Instant startOfToday = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant();
-        Instant startOfMonth = LocalDate.now().withDayOfMonth(1).atStartOfDay(ZoneId.systemDefault()).toInstant();
+        Instant startOfToday = LocalDate.now(SHOP_ZONE).atStartOfDay(SHOP_ZONE).toInstant();
+        Instant startOfMonth = LocalDate.now(SHOP_ZONE).withDayOfMonth(1).atStartOfDay(SHOP_ZONE).toInstant();
 
         // 1. User metrics: grouped status counts in 1 query + 2 date range count queries
         long totalUsers = userRepository.count();
@@ -95,17 +98,19 @@ public class AdminDashboardServiceImpl implements AdminDashboardService {
         BigDecimal totalRevenue = BigDecimal.ZERO;
         BigDecimal revenueToday = BigDecimal.ZERO;
         BigDecimal revenueThisMonth = BigDecimal.ZERO;
+        long revenueOrders = 0;
         List<Object[]> revSummary = orderRepository.calculateRevenueSummary(startOfToday, startOfMonth);
         if (!revSummary.isEmpty() && revSummary.get(0) != null) {
             Object[] row = revSummary.get(0);
             if (row.length >= 1 && row[0] instanceof BigDecimal b) totalRevenue = b;
             if (row.length >= 2 && row[1] instanceof BigDecimal b) revenueToday = b;
             if (row.length >= 3 && row[2] instanceof BigDecimal b) revenueThisMonth = b;
+            if (row.length >= 4 && row[3] instanceof Number n) revenueOrders = n.longValue();
         }
 
         BigDecimal averageOrderValue = BigDecimal.ZERO;
-        if (totalOrders > 0 && totalRevenue != null && totalRevenue.compareTo(BigDecimal.ZERO) > 0) {
-            averageOrderValue = totalRevenue.divide(BigDecimal.valueOf(totalOrders), 2, RoundingMode.HALF_UP);
+        if (revenueOrders > 0 && totalRevenue != null && totalRevenue.compareTo(BigDecimal.ZERO) > 0) {
+            averageOrderValue = totalRevenue.divide(BigDecimal.valueOf(revenueOrders), 2, RoundingMode.HALF_UP);
         }
 
         // 4. Catalog metrics
@@ -206,39 +211,33 @@ public class AdminDashboardServiceImpl implements AdminDashboardService {
             default -> 30; // 30d default
         };
 
-        LocalDate today = LocalDate.now();
-        Instant startDate = today.minusDays(days - 1).atStartOfDay(ZoneId.systemDefault()).toInstant();
+        LocalDate today = LocalDate.now(SHOP_ZONE);
+        Instant startDate = today.minusDays(days - 1).atStartOfDay(SHOP_ZONE).toInstant();
 
         // 1 single query replaces 30-365 sequential queries
-        List<Object[]> rows = orderRepository.calculateDailyRevenueSince(startDate);
-        Map<String, BigDecimal[]> dailyData = new HashMap<>();
+        Map<LocalDate, BigDecimal> revenueByDay = new HashMap<>();
+        Map<LocalDate, Integer> ordersByDay = new HashMap<>();
+        for (Object[] row : orderRepository.findRevenueSince(startDate)) {
+            LocalDate paidOn = LocalDate.ofInstant((Instant) row[0], SHOP_ZONE);
+            revenueByDay.merge(paidOn, (BigDecimal) row[1], BigDecimal::add);
+            ordersByDay.merge(paidOn, 1, Integer::sum);
+        }
         BigDecimal totalRevenue = BigDecimal.ZERO;
         long totalOrders = 0;
-
-        for (Object[] row : rows) {
-            if (row != null && row.length >= 3 && row[0] != null) {
-                String dateStr = row[0].toString();
-                BigDecimal rev = row[1] instanceof BigDecimal b ? b : (row[1] instanceof Number n ? BigDecimal.valueOf(n.doubleValue()) : BigDecimal.ZERO);
-                long ordCount = row[2] instanceof Number n ? n.longValue() : 0L;
-                dailyData.put(dateStr, new BigDecimal[]{rev, BigDecimal.valueOf(ordCount)});
-            }
-        }
 
         List<AdminRevenueTrendResponse.RevenueDataPoint> points = new ArrayList<>();
         for (int i = days - 1; i >= 0; i--) {
             LocalDate date = today.minusDays(i);
-            String dateStr = date.toString();
-            BigDecimal[] entry = dailyData.get(dateStr);
-            BigDecimal dayRev = entry != null ? entry[0] : BigDecimal.ZERO;
-            long dayOrders = entry != null ? entry[1].longValue() : 0L;
+            BigDecimal dayRev = revenueByDay.getOrDefault(date, BigDecimal.ZERO);
+            int dayOrders = ordersByDay.getOrDefault(date, 0);
 
             totalRevenue = totalRevenue.add(dayRev);
             totalOrders += dayOrders;
 
             points.add(AdminRevenueTrendResponse.RevenueDataPoint.builder()
-                    .date(dateStr)
+                    .date(date.toString())
                     .revenue(dayRev)
-                    .orders((int) dayOrders)
+                    .orders(dayOrders)
                     .build());
         }
 

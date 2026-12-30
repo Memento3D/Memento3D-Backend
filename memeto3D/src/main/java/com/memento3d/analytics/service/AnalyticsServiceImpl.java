@@ -47,7 +47,7 @@ public class AnalyticsServiceImpl implements AnalyticsService {
         long totalOrders = orderRepository.count();
 
         // 1. Order KPIs via single SQL aggregate query
-        List<Object[]> paidStats = orderRepository.calculatePaidOrderCountAndRevenue(PAID_STATUSES);
+        List<Object[]> paidStats = orderRepository.calculatePaidOrderCountAndRevenue();
         long paidOrderCount = 0;
         BigDecimal totalRevenue = BigDecimal.ZERO;
         if (!paidStats.isEmpty() && paidStats.get(0) != null) {

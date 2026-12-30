@@ -139,11 +139,71 @@ class OrderFeasibilityTest {
                 .finalPrice(new BigDecimal("500000"))
                 .build();
 
-        assertThrows(com.memento3d.shared.exception.BusinessException.class, () ->
-                orderService.reviewFeasibility(orderId, request, managerId, Role.ROLE_MANAGER)
-        );
+        assertNotReviewable(request);
+    }
 
+    private void assertNotReviewable(OrderFeasibilityReviewRequest request) {
+        var error = assertThrows(com.memento3d.shared.exception.BusinessException.class, () ->
+                orderService.reviewFeasibility(orderId, request, managerId, Role.ROLE_MANAGER));
+        assertEquals("ORDER_NOT_REVIEWABLE", error.getErrorCode());
+        assertEquals(org.springframework.http.HttpStatus.CONFLICT, error.getStatus());
         verify(orderRepository, never()).save(any());
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(value = OrderStatus.class, mode = org.junit.jupiter.params.provider.EnumSource.Mode.EXCLUDE,
+            names = {"PENDING", "PENDING_PAYMENT"})
+    @DisplayName("An order past the quoting step cannot be rejected or re-quoted: 409 and nothing changes")
+    void reviewIsRefusedAfterQuoting(OrderStatus status) {
+        scanOrder.setStatus(status);
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(scanOrder));
+
+        assertNotReviewable(OrderFeasibilityReviewRequest.builder().decision("REJECTED").build());
+
+        assertEquals(status, scanOrder.getStatus());
+    }
+
+    @Test
+    @DisplayName("A quote the customer accepted can no longer be reviewed")
+    void reviewIsRefusedAfterCustomerAccepted() {
+        scanOrder.setFeasibilityStatus("ACCEPTED");
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(scanOrder));
+
+        assertNotReviewable(OrderFeasibilityReviewRequest.builder().decision("FEASIBLE").finalPrice(new BigDecimal("900000")).build());
+    }
+
+    @Test
+    @DisplayName("A ready-made order keeps its listed price: another price is a 409, the same price changes nothing")
+    void readyMadeOrderKeepsItsPrice() {
+        scanOrder.setScanId(null);
+        scanOrder.setPaymentMethod(com.memento3d.payment.domain.model.PaymentMethod.CASH);
+        scanOrder.setSubtotal(new BigDecimal("320000"));
+        scanOrder.setShippingFee(new BigDecimal("30000"));
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(scanOrder));
+        lenient().when(orderRepository.save(any(Order.class))).thenAnswer(i -> i.getArgument(0));
+
+        var error = assertThrows(com.memento3d.shared.exception.BusinessException.class, () -> orderService.reviewFeasibility(orderId,
+                OrderFeasibilityReviewRequest.builder().decision("FEASIBLE").finalPrice(new BigDecimal("500000")).build(),
+                managerId, Role.ROLE_MANAGER));
+        assertEquals("ORDER_PRICE_IMMUTABLE", error.getErrorCode());
+
+        orderService.reviewFeasibility(orderId, OrderFeasibilityReviewRequest.builder().decision("FEASIBLE")
+                .finalPrice(new BigDecimal("350000")).build(), managerId, Role.ROLE_MANAGER);
+        assertEquals(new BigDecimal("350000"), scanOrder.getTotalPrice());
+        assertEquals(new BigDecimal("320000"), scanOrder.getSubtotal());
+    }
+
+    @Test
+    @DisplayName("Negative or zero prices and production days outside 1-90 are invalid input")
+    void reviewRequestIsValidated() {
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            var invalid = factory.getValidator().validate(OrderFeasibilityReviewRequest.builder().decision("FEASIBLE")
+                    .finalPrice(new BigDecimal("-1")).finalQuotedPrice(BigDecimal.ZERO).estimatedDays(-3).build());
+            assertEquals(java.util.Set.of("finalPrice", "finalQuotedPrice", "estimatedDays"), invalid.stream()
+                    .map(v -> v.getPropertyPath().toString()).collect(java.util.stream.Collectors.toSet()));
+            assertEquals(1, factory.getValidator().validate(OrderFeasibilityReviewRequest.builder().decision("FEASIBLE").estimatedDays(91).build()).size());
+            assertTrue(factory.getValidator().validate(OrderFeasibilityReviewRequest.builder().decision("REJECTED").build()).isEmpty());
+        }
     }
 
     @Test

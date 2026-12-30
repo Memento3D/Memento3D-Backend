@@ -224,12 +224,14 @@ public class Order {
 
     /**
      * Validates valid order status transitions:
-     * PENDING -> CONFIRMED -> PROCESSING -> PRINTING -> READY -> COMPLETED / DELIVERED
-     * Any non-terminal state can be CANCELLED (if not completed).
+     * PENDING -> CONFIRMED -> PROCESSING -> PRINTING -> READY -> SHIPPED -> DELIVERED / COMPLETED.
+     * A pick-up at the shop goes READY -> COMPLETED; only an order that was shipped can be DELIVERED.
+     * Every state that is not final can be CANCELLED; COMPLETED, DELIVERED, CANCELLED and REFUNDED are final.
      */
     public boolean canTransitionTo(OrderStatus nextStatus) {
         if (nextStatus == null || nextStatus == this.status) return false;
-        if (this.status == OrderStatus.COMPLETED || this.status == OrderStatus.DELIVERED || this.status == OrderStatus.CANCELLED) {
+        if (this.status == OrderStatus.COMPLETED || this.status == OrderStatus.DELIVERED
+                || this.status == OrderStatus.CANCELLED || this.status == OrderStatus.REFUNDED) {
             return false;
         }
         if (nextStatus == OrderStatus.CANCELLED) {
@@ -240,7 +242,7 @@ public class Order {
             case CONFIRMED -> nextStatus == OrderStatus.PROCESSING;
             case PROCESSING -> nextStatus == OrderStatus.PRINTING;
             case PRINTING -> nextStatus == OrderStatus.READY;
-            case READY -> nextStatus == OrderStatus.COMPLETED || nextStatus == OrderStatus.SHIPPED || nextStatus == OrderStatus.DELIVERED;
+            case READY -> nextStatus == OrderStatus.COMPLETED || nextStatus == OrderStatus.SHIPPED;
             case SHIPPED -> nextStatus == OrderStatus.DELIVERED || nextStatus == OrderStatus.COMPLETED;
             default -> false;
         };

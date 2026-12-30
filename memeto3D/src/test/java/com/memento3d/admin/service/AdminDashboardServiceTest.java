@@ -70,7 +70,7 @@ class AdminDashboardServiceTest {
         when(orderRepository.countOrdersGroupedByStatus()).thenReturn(orderStatusRows);
 
         java.util.List<Object[]> revSummaryRows = new java.util.ArrayList<>();
-        revSummaryRows.add(new Object[]{BigDecimal.valueOf(10000000), BigDecimal.valueOf(500000), BigDecimal.valueOf(500000)});
+        revSummaryRows.add(new Object[]{BigDecimal.valueOf(10000000), BigDecimal.valueOf(500000), BigDecimal.valueOf(500000), 20L});
         when(orderRepository.calculateRevenueSummary(any(Instant.class), any(Instant.class))).thenReturn(revSummaryRows);
 
         when(productRepository.count()).thenReturn(20L);
@@ -98,6 +98,7 @@ class AdminDashboardServiceTest {
         assertEquals(85L, summary.getUsers().getActive());
         assertEquals(50L, summary.getOrders().getTotal());
         assertEquals(BigDecimal.valueOf(10000000), summary.getRevenue().getTotal());
+        assertEquals(0, new BigDecimal("500000").compareTo(summary.getRevenue().getAverageOrderValue()), "average over the 20 orders that make up the revenue, not all 50");
         assertEquals(20L, summary.getCatalog().getTotalProducts());
         assertEquals(40L, summary.getReconstruction().getTotal());
         assertEquals(8L, summary.getPrinters().getTotal());
@@ -107,18 +108,24 @@ class AdminDashboardServiceTest {
     @Test
     @DisplayName("Revenue trend generates correct day intervals")
     void getRevenueTrend_GeneratesPoints() {
-        java.time.LocalDate today = java.time.LocalDate.now();
-        java.util.List<Object[]> dailyRows = new java.util.ArrayList<>();
-        for (int i = 0; i < 7; i++) {
-            dailyRows.add(new Object[]{today.minusDays(i).toString(), BigDecimal.valueOf(250000), 2L});
-        }
-        when(orderRepository.calculateDailyRevenueSince(any(Instant.class))).thenReturn(dailyRows);
+        java.time.ZoneId vietnam = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
+        java.time.LocalDate today = java.time.LocalDate.now(vietnam);
+        Instant startOfToday = today.atStartOfDay(vietnam).toInstant();
+        java.util.List<Object[]> rows = new java.util.ArrayList<>();
+        rows.add(new Object[]{startOfToday, BigDecimal.valueOf(100000)});
+        rows.add(new Object[]{startOfToday.plusSeconds(60), BigDecimal.valueOf(50000)});
+        rows.add(new Object[]{startOfToday.minusSeconds(1), BigDecimal.valueOf(7000)}); // 23:59:59 the day before
+        when(orderRepository.findRevenueSince(today.minusDays(6).atStartOfDay(vietnam).toInstant())).thenReturn(rows);
 
         AdminRevenueTrendResponse trend = dashboardService.getRevenueTrend("7d");
 
         assertNotNull(trend);
         assertEquals("7d", trend.getPeriod());
         assertEquals(7, trend.getPoints().size());
-        assertEquals(BigDecimal.valueOf(1750000), trend.getTotalRevenue());
+        assertEquals(BigDecimal.valueOf(157000), trend.getTotalRevenue());
+        assertEquals(3, trend.getTotalOrders());
+        assertEquals(today.toString(), trend.getPoints().get(6).getDate());
+        assertEquals(BigDecimal.valueOf(150000), trend.getPoints().get(6).getRevenue());
+        assertEquals(BigDecimal.valueOf(7000), trend.getPoints().get(5).getRevenue());
     }
 }

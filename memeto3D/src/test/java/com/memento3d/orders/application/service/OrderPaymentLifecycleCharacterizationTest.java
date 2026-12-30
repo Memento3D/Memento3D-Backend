@@ -331,7 +331,7 @@ class OrderPaymentLifecycleCharacterizationTest {
     @EnumSource(value = OrderStatus.class, names = {"DELIVERED", "COMPLETED"})
     @DisplayName("the delivery time is recorded when the customer receives the order, and returned by the API")
     void deliveryTimeIsRecorded(OrderStatus received) {
-        Order order = order(OrderStatus.READY, PaymentStatus.PAID);
+        Order order = order(OrderStatus.SHIPPED, PaymentStatus.PAID);
         found(order);
 
         var response = orderService.updateOrderStatus(order.getId(), received, UUID.randomUUID(), Role.ROLE_MANAGER);

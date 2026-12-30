@@ -102,13 +102,19 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     @Query("SELECT COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE o.userId = :userId AND o.status != 'CANCELLED'")
     java.math.BigDecimal calculateTotalSpendingByUserId(@Param("userId") UUID userId);
 
-    @Query("SELECT COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE o.status != 'CANCELLED'")
+    /**
+     * The one definition of revenue, shared by every revenue figure: money that was collected and is not to be given back.
+     * The manager page applies the same rule in dashboardApi.ts. A period is always measured on {@code paidAt}.
+     */
+    String IS_REVENUE = "o.paymentStatus IN ('PAID', 'SUCCESS') AND o.status NOT IN ('CANCELLED', 'REFUNDED')";
+
+    @Query("SELECT COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE " + IS_REVENUE)
     java.math.BigDecimal calculateTotalRevenue();
 
-    @Query("SELECT COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE o.status != 'CANCELLED' AND o.createdAt >= :after")
+    @Query("SELECT COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE " + IS_REVENUE + " AND o.paidAt >= :after")
     java.math.BigDecimal calculateRevenueAfter(@Param("after") java.time.Instant after);
 
-    @Query("SELECT COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE o.status != 'CANCELLED' AND o.createdAt BETWEEN :start AND :end")
+    @Query("SELECT COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE " + IS_REVENUE + " AND o.paidAt BETWEEN :start AND :end")
     java.math.BigDecimal calculateRevenueBetween(@Param("start") java.time.Instant start, @Param("end") java.time.Instant end);
 
     @Query("SELECT o.status, COUNT(o) FROM Order o GROUP BY o.status")
@@ -120,13 +126,18 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     @Query("SELECT o.paymentMethod, COUNT(o) FROM Order o WHERE o.paymentMethod IS NOT NULL GROUP BY o.paymentMethod")
     List<Object[]> countOrdersGroupedByPaymentMethod();
 
-    @Query("SELECT CAST(o.createdAt AS date), COALESCE(SUM(o.totalPrice), 0), COUNT(o) FROM Order o WHERE o.status != 'CANCELLED' AND o.status != 'REFUNDED' AND o.createdAt >= :since GROUP BY CAST(o.createdAt AS date) ORDER BY CAST(o.createdAt AS date) ASC")
-    List<Object[]> calculateDailyRevenueSince(@Param("since") java.time.Instant since);
+    /**
+     * Rows of [paidAt, totalPrice], one per order paid since {@code since}. The caller groups them by day, because a day
+     * must be a Vietnamese day whatever the time zone of the server or the database.
+     */
+    @Query("SELECT o.paidAt, o.totalPrice FROM Order o WHERE " + IS_REVENUE + " AND o.paidAt >= :since")
+    List<Object[]> findRevenueSince(@Param("since") java.time.Instant since);
 
+    /** One row of [total revenue, revenue since {@code today}, revenue since {@code monthStart}, number of orders in the total]. */
     @Query("SELECT COALESCE(SUM(o.totalPrice), 0), " +
-           "COALESCE(SUM(CASE WHEN o.createdAt >= :today THEN o.totalPrice ELSE 0 END), 0), " +
-           "COALESCE(SUM(CASE WHEN o.createdAt >= :monthStart THEN o.totalPrice ELSE 0 END), 0) " +
-           "FROM Order o WHERE o.status != 'CANCELLED' AND o.status != 'REFUNDED'")
+           "COALESCE(SUM(CASE WHEN o.paidAt >= :today THEN o.totalPrice ELSE 0 END), 0), " +
+           "COALESCE(SUM(CASE WHEN o.paidAt >= :monthStart THEN o.totalPrice ELSE 0 END), 0), " +
+           "COUNT(o) FROM Order o WHERE " + IS_REVENUE)
     List<Object[]> calculateRevenueSummary(@Param("today") java.time.Instant today, @Param("monthStart") java.time.Instant monthStart);
 
     @Query("SELECT DISTINCT o.userId FROM Order o WHERE o.status IN :statuses")
@@ -135,8 +146,8 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     @Query("SELECT o.fulfillmentType, COUNT(o) FROM Order o WHERE o.status IN :statuses GROUP BY o.fulfillmentType")
     List<Object[]> countFulfillmentTypesGroupedByStatusIn(@Param("statuses") java.util.Collection<OrderStatus> statuses);
 
-    @Query("SELECT COUNT(o), COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE o.status IN :statuses")
-    List<Object[]> calculatePaidOrderCountAndRevenue(@Param("statuses") java.util.Collection<OrderStatus> statuses);
+    @Query("SELECT COUNT(o), COALESCE(SUM(o.totalPrice), 0) FROM Order o WHERE " + IS_REVENUE)
+    List<Object[]> calculatePaidOrderCountAndRevenue();
 
     @Query(
         value = """

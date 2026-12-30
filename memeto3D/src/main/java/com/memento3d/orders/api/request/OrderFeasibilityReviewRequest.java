@@ -1,6 +1,9 @@
 package com.memento3d.orders.api.request;
 
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Positive;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Getter;
@@ -21,10 +24,14 @@ public class OrderFeasibilityReviewRequest {
 
     private String status;
 
+    @Positive(message = "Giá báo phải lớn hơn 0")
     private BigDecimal finalQuotedPrice;
 
+    @Positive(message = "Giá báo phải lớn hơn 0")
     private BigDecimal finalPrice;
 
+    @Min(value = 1, message = "Số ngày sản xuất phải từ 1 đến 90")
+    @Max(value = 90, message = "Số ngày sản xuất phải từ 1 đến 90")
     private Integer estimatedDays;
 
     private String notes;
