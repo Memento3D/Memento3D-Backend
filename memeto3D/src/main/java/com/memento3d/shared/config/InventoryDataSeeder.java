@@ -10,7 +10,6 @@ import com.memento3d.identity.infrastructure.persistence.repository.UserReposito
 import com.memento3d.inventory.api.request.CreateStockReceiptRequest;
 import com.memento3d.inventory.application.service.InventoryService;
 import com.memento3d.material.api.request.CreateMaterialRequest;
-import com.memento3d.material.api.response.MaterialResponse;
 import com.memento3d.material.application.service.MaterialService;
 import com.memento3d.material.domain.model.Material;
 import com.memento3d.material.domain.model.MaterialType;
@@ -45,9 +44,9 @@ import com.memento3d.scans.domain.model.ScanStatus;
 import com.memento3d.scans.infrastructure.persistence.repository.ScanRepository;
 import com.memento3d.warehouse.api.request.AssignMemberRequest;
 import com.memento3d.warehouse.api.request.CreateWarehouseRequest;
-import com.memento3d.warehouse.api.response.WarehouseResponse;
 import com.memento3d.warehouse.application.service.WarehouseService;
 import com.memento3d.warehouse.domain.model.WarehouseRole;
+import com.memento3d.warehouse.infrastructure.persistence.repository.WarehouseMembershipRepository;
 import com.memento3d.warehouse.infrastructure.persistence.repository.WarehouseRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +57,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.util.*;
 
 /**
@@ -73,6 +73,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
     private final PasswordEncoder passwordEncoder;
     private final MaterialRepository materialRepository;
     private final WarehouseRepository warehouseRepository;
+    private final WarehouseMembershipRepository warehouseMembershipRepository;
     private final MaterialService materialService;
     private final WarehouseService warehouseService;
     private final InventoryService inventoryService;
@@ -90,6 +91,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
             PasswordEncoder passwordEncoder,
             MaterialRepository materialRepository,
             WarehouseRepository warehouseRepository,
+            WarehouseMembershipRepository warehouseMembershipRepository,
             MaterialService materialService,
             WarehouseService warehouseService,
             InventoryService inventoryService,
@@ -106,6 +108,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
         this.passwordEncoder = passwordEncoder;
         this.materialRepository = materialRepository;
         this.warehouseRepository = warehouseRepository;
+        this.warehouseMembershipRepository = warehouseMembershipRepository;
         this.materialService = materialService;
         this.warehouseService = warehouseService;
         this.inventoryService = inventoryService;
@@ -122,18 +125,32 @@ public class InventoryDataSeeder implements CommandLineRunner {
     @Override
     public void run(String... args) {
         log.info("========== Starting Memento3D Master Data Seeding ==========");
-        try {
-            seedUsers();
-            seedWarehousesAndMaterials();
-            seedPrinters();
-            seedProductsAndCategories();
-            seedPrintJobs();
-            seedOrdersAndOrderItems();
-            seedCart();
-            seedScans();
+        List<String> failed = new ArrayList<>();
+        seedBlock("users", this::seedUsers, failed);
+        seedBlock("materials", this::seedMaterials, failed);
+        seedBlock("warehouses", this::seedWarehouses, failed);
+        seedBlock("warehouse members", this::seedWarehouseMembers, failed);
+        seedBlock("stock", this::seedStock, failed);
+        seedBlock("printers", this::seedPrinters, failed);
+        seedBlock("products", this::seedProductsAndCategories, failed);
+        seedBlock("print jobs", this::seedPrintJobs, failed);
+        seedBlock("orders", this::seedOrdersAndOrderItems, failed);
+        seedBlock("cart", this::seedCart, failed);
+        seedBlock("scans", this::seedScans, failed);
+        if (failed.isEmpty()) {
             log.info("========== Memento3D Master Data Seed Completed Successfully! ==========");
+        } else {
+            log.error("Demo data is incomplete. Failed blocks: {}", failed);
+        }
+    }
+
+    /** Runs one block on its own, so a problem in it does not stop the blocks after it. */
+    private void seedBlock(String name, Runnable block, List<String> failed) {
+        try {
+            block.run();
         } catch (Exception e) {
-            log.error("Error during initial data seeding: {}", e.getMessage(), e);
+            failed.add(name);
+            log.error("Demo data block '{}' failed: {}", name, e.getMessage(), e);
         }
     }
 
@@ -186,15 +203,8 @@ public class InventoryDataSeeder implements CommandLineRunner {
         });
     }
 
-    private void seedWarehousesAndMaterials() {
-        if (materialRepository.count() > 0 && warehouseRepository.count() > 0) {
-            log.info("Materials and Warehouses already seeded. Skipping.");
-            return;
-        }
-
-        log.info("Seeding Materials and Facilities...");
-        // 1. Seed Materials
-        MaterialResponse plaWhite = materialService.createMaterial(CreateMaterialRequest.builder()
+    private void seedMaterials() {
+        createMaterialIfMissing(CreateMaterialRequest.builder()
                 .sku("PLA-WHT-001")
                 .name("eSun PLA+ Cold White")
                 .materialType(MaterialType.PLA)
@@ -210,7 +220,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .description("High-rigidity PLA+ for detailed engineering miniatures")
                 .build(), null);
 
-        MaterialResponse plaBlack = materialService.createMaterial(CreateMaterialRequest.builder()
+        createMaterialIfMissing(CreateMaterialRequest.builder()
                 .sku("PLA-BLK-002")
                 .name("Polymaker PolyLite PLA Galaxy Black")
                 .materialType(MaterialType.PLA)
@@ -226,7 +236,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .description("Matte black surface finish with sparkle flakes")
                 .build(), null);
 
-        MaterialResponse petgOrange = materialService.createMaterial(CreateMaterialRequest.builder()
+        createMaterialIfMissing(CreateMaterialRequest.builder()
                 .sku("PETG-ORG-003")
                 .name("Prusament PETG Prusa Orange")
                 .materialType(MaterialType.PETG)
@@ -242,7 +252,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .description("Impact and heat resistant mechanical prototype material")
                 .build(), null);
 
-        MaterialResponse absGrey = materialService.createMaterial(CreateMaterialRequest.builder()
+        createMaterialIfMissing(CreateMaterialRequest.builder()
                 .sku("ABS-GRY-004")
                 .name("Sunlu ABS Industrial Grey")
                 .materialType(MaterialType.ABS)
@@ -258,7 +268,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .description("High-temperature functional parts for enclosed printers")
                 .build(), null);
 
-        materialService.createMaterial(CreateMaterialRequest.builder()
+        createMaterialIfMissing(CreateMaterialRequest.builder()
                 .sku("RESIN-CLR-005")
                 .name("Anycubic Standard UV Resin Clear")
                 .materialType(MaterialType.RESIN)
@@ -268,87 +278,79 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .unitCost(new BigDecimal("750.00"))
                 .description("405nm photopolymer resin for ultra-high resolution DLP printing")
                 .build(), null);
+    }
 
-        // 2. Seed Warehouses
-        WarehouseResponse whHcm = warehouseService.createWarehouse(CreateWarehouseRequest.builder()
-                .code("WH-HCM-01")
-                .name("Central Hub Thu Duc")
-                .location("Lot T2-4, D1 Street, Saigon High-Tech Park, Thu Duc City, HCMC")
-                .build(), null);
-
-        WarehouseResponse whHn = warehouseService.createWarehouse(CreateWarehouseRequest.builder()
-                .code("WH-HN-02")
-                .name("North FabLab Cau Giay")
-                .location("No. 18 Duy Tan Street, Dich Vong Hau, Cau Giay, Hanoi")
-                .build(), null);
-
-        WarehouseResponse whDn = warehouseService.createWarehouse(CreateWarehouseRequest.builder()
-                .code("WH-DN-03")
-                .name("Central Hub Da Nang")
-                .location("Road 3, Hoa Khanh Industrial Zone, Lien Chieu, Da Nang")
-                .build(), null);
-
-        // 3. Assign Staff Memberships to Warehouses
-        User adminUser = userRepository.findByEmail("admin@memento3d.com").orElse(null);
-        UUID adminId = adminUser != null ? adminUser.getId() : null;
-
-        try {
-            warehouseService.assignMember(whHcm.getId(), AssignMemberRequest.builder()
-                    .email("manager@memento3d.com")
-                    .role(WarehouseRole.MANAGER)
-                    .build(), adminId, "ROLE_ADMIN");
-
-            warehouseService.assignMember(whHcm.getId(), AssignMemberRequest.builder()
-                    .email("warehouse@memento3d.com")
-                    .role(WarehouseRole.WAREHOUSE_STAFF)
-                    .build(), adminId, "ROLE_ADMIN");
-
-            warehouseService.assignMember(whHcm.getId(), AssignMemberRequest.builder()
-                    .email("operator@memento3d.com")
-                    .role(WarehouseRole.PRINT_OPERATOR)
-                    .build(), adminId, "ROLE_ADMIN");
-
-            warehouseService.assignMember(whHn.getId(), AssignMemberRequest.builder()
-                    .email("warehouse@memento3d.com")
-                    .role(WarehouseRole.WAREHOUSE_STAFF)
-                    .build(), adminId, "ROLE_ADMIN");
-        } catch (Exception e) {
-            log.warn("Notice during warehouse membership assignment: {}", e.getMessage());
+    private void createMaterialIfMissing(CreateMaterialRequest request, UUID actorId) {
+        if (!materialRepository.existsBySkuIgnoreCase(request.getSku())) {
+            materialService.createMaterial(request, actorId);
         }
+    }
 
-        // 4. Seed Stock In (Goods Receipts)
-        inventoryService.createReceipt(CreateStockReceiptRequest.builder()
-                .warehouseId(whHcm.getId())
-                .materialId(plaWhite.getId())
-                .quantityGram(new BigDecimal("5000.00"))
-                .unitCost(new BigDecimal("250.00"))
-                .supplier("eSun Vietnam Distributor")
-                .batchNumber("LOT-202610-01")
-                .idempotencyKey("SEED-REC-001")
-                .note("Initial stock import 5kg cold white")
-                .build(), null);
+    /** Migration V9 already creates WH-HCM-01, so every warehouse is looked up by its code first. */
+    private void seedWarehouses() {
+        createWarehouseIfMissing("WH-HCM-01", "Central Hub Thu Duc",
+                "Lot T2-4, D1 Street, Saigon High-Tech Park, Thu Duc City, HCMC");
+        createWarehouseIfMissing("WH-HN-02", "North FabLab Cau Giay",
+                "No. 18 Duy Tan Street, Dich Vong Hau, Cau Giay, Hanoi");
+        createWarehouseIfMissing("WH-DN-03", "Central Hub Da Nang",
+                "Road 3, Hoa Khanh Industrial Zone, Lien Chieu, Da Nang");
+    }
 
-        inventoryService.createReceipt(CreateStockReceiptRequest.builder()
-                .warehouseId(whHcm.getId())
-                .materialId(petgOrange.getId())
-                .quantityGram(new BigDecimal("3000.00"))
-                .unitCost(new BigDecimal("350.00"))
-                .supplier("Prusa Research Direct")
-                .batchNumber("LOT-202610-02")
-                .idempotencyKey("SEED-REC-002")
-                .note("Initial stock import 3kg PETG orange")
-                .build(), null);
+    private void createWarehouseIfMissing(String code, String name, String location) {
+        if (!warehouseRepository.existsByCodeIgnoreCase(code)) {
+            warehouseService.createWarehouse(CreateWarehouseRequest.builder()
+                    .code(code)
+                    .name(name)
+                    .location(location)
+                    .build(), null);
+        }
+    }
 
+    private void seedWarehouseMembers() {
+        assignMemberIfMissing("WH-HCM-01", "manager@memento3d.com", WarehouseRole.MANAGER);
+        assignMemberIfMissing("WH-HCM-01", "warehouse@memento3d.com", WarehouseRole.WAREHOUSE_STAFF);
+        assignMemberIfMissing("WH-HCM-01", "operator@memento3d.com", WarehouseRole.PRINT_OPERATOR);
+        assignMemberIfMissing("WH-HN-02", "warehouse@memento3d.com", WarehouseRole.WAREHOUSE_STAFF);
+    }
+
+    private void assignMemberIfMissing(String warehouseCode, String email, WarehouseRole role) {
+        UUID warehouseId = requireWarehouseId(warehouseCode);
+        UUID userId = userRepository.findByEmail(email).orElseThrow().getId();
+        if (warehouseMembershipRepository.findByWarehouseIdAndUserId(warehouseId, userId).isEmpty()) {
+            UUID adminId = userRepository.findByEmail("admin@memento3d.com").orElseThrow().getId();
+            warehouseService.assignMember(warehouseId, AssignMemberRequest.builder()
+                    .userId(userId)
+                    .role(role)
+                    .build(), adminId, "ROLE_ADMIN");
+        }
+    }
+
+    /** A receipt with a known idempotency key is not booked again, so the stock does not grow at each start. */
+    private void seedStock() {
+        receiveStock("SEED-REC-001", "WH-HCM-01", "PLA-WHT-001", "5000.00", "250.00",
+                "eSun Vietnam Distributor", "LOT-202610-01", "Initial stock import 5kg cold white");
+        receiveStock("SEED-REC-002", "WH-HCM-01", "PETG-ORG-003", "3000.00", "350.00",
+                "Prusa Research Direct", "LOT-202610-02", "Initial stock import 3kg PETG orange");
+        receiveStock("SEED-REC-003", "WH-HN-02", "PLA-BLK-002", "4000.00", "280.00",
+                "Polymaker Global", "LOT-202610-03", "Initial stock import Hanoi FabLab");
+    }
+
+    private void receiveStock(String idempotencyKey, String warehouseCode, String sku, String grams, String unitCost,
+                              String supplier, String batchNumber, String note) {
         inventoryService.createReceipt(CreateStockReceiptRequest.builder()
-                .warehouseId(whHn.getId())
-                .materialId(plaBlack.getId())
-                .quantityGram(new BigDecimal("4000.00"))
-                .unitCost(new BigDecimal("280.00"))
-                .supplier("Polymaker Global")
-                .batchNumber("LOT-202610-03")
-                .idempotencyKey("SEED-REC-003")
-                .note("Initial stock import Hanoi FabLab")
+                .warehouseId(requireWarehouseId(warehouseCode))
+                .materialId(materialRepository.findBySkuIgnoreCase(sku).orElseThrow().getId())
+                .quantityGram(new BigDecimal(grams))
+                .unitCost(new BigDecimal(unitCost))
+                .supplier(supplier)
+                .batchNumber(batchNumber)
+                .idempotencyKey(idempotencyKey)
+                .note(note)
                 .build(), null);
+    }
+
+    private UUID requireWarehouseId(String code) {
+        return warehouseRepository.findByCodeIgnoreCase(code).orElseThrow().getId();
     }
 
     private void seedPrinters() {
@@ -607,8 +609,10 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .customizationFee(new BigDecimal("30000.00"))
                 .currency("VND")
                 .status(OrderStatus.DELIVERED)
+                .deliveredAt(Instant.now())
                 .paymentMethod(PaymentMethod.VNPAY)
                 .paymentStatus(PaymentStatus.PAID)
+                .paidAt(Instant.now())
                 .recipientName("Đặng Thuỳ Trang")
                 .phone("0912345678")
                 .shippingAddress("Số 128 Đường Lê Lợi, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh")
@@ -650,6 +654,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .status(OrderStatus.PRINTING)
                 .paymentMethod(PaymentMethod.MOMO)
                 .paymentStatus(PaymentStatus.PAID)
+                .paidAt(Instant.now())
                 .recipientName("Nguyễn Văn Hùng")
                 .phone("0987654321")
                 .shippingAddress("Tòa S2.05 VinHomes Grand Park, Phường Long Bình, TP. Thủ Đức, TP. Hồ Chí Minh")
@@ -692,6 +697,7 @@ public class InventoryDataSeeder implements CommandLineRunner {
                 .status(OrderStatus.CONFIRMED)
                 .paymentMethod(PaymentMethod.VNPAY)
                 .paymentStatus(PaymentStatus.PAID)
+                .paidAt(Instant.now())
                 .recipientName("Trần Hoàng Nam")
                 .phone("0903112233")
                 .shippingAddress("Số 45 Đại lộ Nguyễn Huệ, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh")
@@ -786,15 +792,12 @@ public class InventoryDataSeeder implements CommandLineRunner {
         User customer = userRepository.findByEmail("user@memento3d.com").orElse(null);
         if (customer == null) return;
 
-        Cart cart = cartRepository.findWithItemsByCustomerId(customer.getId()).orElseGet(() -> {
-            Cart c = Cart.builder()
+        // An existing empty cart means the customer emptied it or checked out: leave it alone.
+        if (cartRepository.findWithItemsByCustomerId(customer.getId()).isEmpty()) {
+            Cart cart = cartRepository.save(Cart.builder()
                     .customerId(customer.getId())
                     .items(new ArrayList<>())
-                    .build();
-            return cartRepository.save(c);
-        });
-
-        if (cart.getItems().isEmpty()) {
+                    .build());
             List<Product> products = productRepository.findAll();
             if (products.size() >= 2) {
                 Product p1 = products.get(0);
