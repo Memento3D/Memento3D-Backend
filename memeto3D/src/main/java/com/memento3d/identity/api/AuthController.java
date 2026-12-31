@@ -29,6 +29,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.io.IOException;
 import java.util.Map;
@@ -202,8 +203,11 @@ public class AuthController {
             description = "Returns JSON containing Google OAuth2 authorization initiation URL for frontend consumption"
     )
     public ResponseEntity<Map<String, String>> getGoogleLoginUrl() {
+        // Built from the address the browser called, so it is right on localhost, staging and production.
+        String url = ServletUriComponentsBuilder.fromCurrentContextPath()
+                .path("/oauth2/authorization/google").toUriString();
         return ResponseEntity.ok(Map.of(
-                "url", "http://localhost:8080/oauth2/authorization/google",
+                "url", url,
                 "message", "Mở URL này trên tab trình duyệt để bắt đầu đăng nhập với Google"
         ));
     }

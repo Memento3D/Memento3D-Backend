@@ -25,6 +25,7 @@ import org.springframework.http.MediaType;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.filter.ForwardedHeaderFilter;
 
 import java.util.UUID;
 
@@ -309,5 +310,18 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.refreshToken", is("new-refresh-token")));
 
         verify(authService, times(1)).completeConsents(any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("GET /api/v1/auth/oauth2/google/url - uses the public address, not localhost")
+    void googleLoginUrlUsesThePublicAddress() throws Exception {
+        MockMvc behindProxy = MockMvcBuilders.standaloneSetup(authController)
+                .addFilters(new ForwardedHeaderFilter())
+                .build();
+
+        behindProxy.perform(get("http://api.example.com/api/v1/auth/oauth2/google/url")
+                        .header("X-Forwarded-Proto", "https"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.url", is("https://api.example.com/oauth2/authorization/google")));
     }
 }
