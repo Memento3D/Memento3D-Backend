@@ -7,8 +7,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.io.IOException;
@@ -35,13 +37,25 @@ public class OAuth2AuthenticationFailureHandler extends SimpleUrlAuthenticationF
                 .orElse(defaultRedirectUri);
 
         targetUrl = UriComponentsBuilder.fromUriString(targetUrl)
-                .queryParam("error", exception.getLocalizedMessage())
-                .build().toUriString();
+                .queryParam("error", errorCode(exception))
+                .encode().build().toUriString();
 
         log.warn("OAuth2 authentication failed: {}. Redirecting to {}", exception.getMessage(), targetUrl);
 
         authorizationRequestRepository.removeAuthorizationRequestCookies(request, response);
 
         getRedirectStrategy().sendRedirect(request, response, targetUrl);
+    }
+
+    /**
+     * The web page maps these codes to its own messages. The exception text must not go into the URL: Tomcat drops a
+     * Location header with Vietnamese letters, which leaves the customer on a blank page.
+     */
+    private String errorCode(AuthenticationException exception) {
+        if (exception instanceof OAuth2AuthenticationException oauth2
+                && StringUtils.hasText(oauth2.getError().getErrorCode())) {
+            return oauth2.getError().getErrorCode();
+        }
+        return "oauth2_login_failed";
     }
 }
