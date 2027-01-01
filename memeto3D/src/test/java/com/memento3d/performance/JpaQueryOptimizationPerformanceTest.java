@@ -34,7 +34,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -46,6 +48,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest
 @ActiveProfiles("test")
+// Own application context, because setUp stops its background jobs.
+@TestPropertySource(properties = "spring.application.name=query-count-test")
 @Transactional
 public class JpaQueryOptimizationPerformanceTest {
 
@@ -76,10 +80,15 @@ public class JpaQueryOptimizationPerformanceTest {
     @Autowired
     private OrderRepository orderRepository;
 
+    @Autowired
+    private ScheduledAnnotationBeanPostProcessor scheduledJobs;
+
     private Statistics statistics;
 
     @BeforeEach
     void setUp() {
+        // The statistics count SQL from every thread, so a background job would change the numbers.
+        scheduledJobs.destroy();
         SessionFactory sessionFactory = entityManagerFactory.unwrap(SessionFactory.class);
         statistics = sessionFactory.getStatistics();
         statistics.setStatisticsEnabled(true);
